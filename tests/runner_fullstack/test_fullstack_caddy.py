@@ -139,7 +139,7 @@ async def test_caddy_https_to_real_vps_to_real_mock_r2(tmp_path):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as client:
             for upload_id, expected_status in [
                 ("first", 200), ("second", 200), ("fail502", 200),
-                ("fail429", 200), ("forbidden", 403),
+                ("fail429", 200), ("forbidden", None),
             ]:
                 witness = hmac.new(
                     hmac_key.encode(),
@@ -148,13 +148,19 @@ async def test_caddy_https_to_real_vps_to_real_mock_r2(tmp_path):
                 url = ("https://acct.r2.cloudflarestorage.com/bucket/object?"
                        + urlencode({"uploadId": upload_id, "partNumber": "7",
                                     "X-Test-Witness": witness}))
-                async with client.put(url, data=content, ssl=trust,
-                                      proxy=f"http://127.0.0.1:{proxy_port}") as response:
-                    statuses.append(response.status)
-                    assert response.status == expected_status
-                    if expected_status == 200:
+                if expected_status is None:
+                    with pytest.raises(aiohttp.ClientConnectionError):
+                        async with client.put(url, data=content, ssl=trust,
+                                              proxy=f"http://127.0.0.1:{proxy_port}") as response:
+                            pytest.fail(f"failed upload returned HTTP {response.status}")
+                    statuses.append(None)
+                else:
+                    async with client.put(url, data=content, ssl=trust,
+                                          proxy=f"http://127.0.0.1:{proxy_port}") as response:
+                        statuses.append(response.status)
+                        assert response.status == expected_status
                         assert response.headers["ETag"] == f'"{digest}"'
-                    await response.read()
+                        await response.read()
         # New GET path: the real Mac addon and RelayClient traverse mitmproxy,
         # Caddy TLS/HTTP2, the real VPS DownloadManager, and a streaming Mock R2.
         total = 25 * 1024 * 1024

@@ -317,9 +317,9 @@ class RelayClient:
             start = time.perf_counter()
             try:
                 remaining = deadline - loop.time()
-                if remaining <= 0:
-                    raise TimeoutError()
                 try:
+                    if remaining <= 0:
+                        raise TimeoutError()
                     return await asyncio.wait_for(self._request(method, path, **kwargs),
                                                   timeout=remaining)
                 except TimeoutError as exc:
@@ -339,7 +339,10 @@ class RelayClient:
                 try:
                     response = await request("query", "GET", f"/v1/executions/{execution_id}")
                     try:
-                        return response.json()
+                        data = response.json()
+                        if not isinstance(data, dict) or data.get("execution_id", execution_id) != execution_id:
+                            raise ValueError("invalid execution result")
+                        return data
                     except (ValueError, TypeError) as exc:
                         raise RelayOutcomeUnknown("VPS malformed execution result") from exc
                 except (RelayUnavailable, RelayOutcomeUnknown) as exc:
@@ -379,14 +382,15 @@ class RelayClient:
                 transfer = decision["transfer_id"]
             except KeyError as exc:
                 raise RelayOutcomeUnknown("VPS missing transfer_id") from exc
-            data_started_at = time.perf_counter()
             recovered = None
             for attempt in range(3):
+                data_started_at = time.perf_counter()
                 try:
                     await request("data", "PUT", f"/v1/parts/data/{transfer}",
                                   headers={"X-Content-MD5-Hex": content_md5,
                                            "Content-Type": "application/octet-stream"},
                                   content=body)
+                    data_upload_ms = (time.perf_counter() - data_started_at) * 1000
                     break
                 except RelayStorageUnavailable:
                     raise
@@ -406,8 +410,7 @@ class RelayClient:
                             or not (retryable(exc) or getattr(exc, "http_status", None) == 409)):
                         raise RelayOutcomeUnknown("VPS data transfer acknowledgement was lost") from exc
                     await backoff(attempt)
-            data_upload_ms = (time.perf_counter() - data_started_at) * 1000
-            if data_upload_ms > 0:
+            if data_upload_ms is not None and data_upload_ms > 0:
                 data_mbps = len(body) * 8 / (data_upload_ms * 1000)
         elif status != "HIT":
             raise RelayOutcomeUnknown(f"VPS invalid cache status {status!r}")
@@ -453,7 +456,9 @@ class RelayClient:
                                     (finished_at - started_at) * 1000)
                     return upstream_result
                 # No R2 status existed. Do not claim the error came from R2.
-                reason = data.get("relay_error", {})
+                reason = data.get("relay_error") or {}
+                if not isinstance(reason, dict):
+                    reason = {}
                 LOG.warning("upload_execution_failed execution_id=%s error_type=%s http_status=na elapsed_ms=%.1f",
                             execution_id, reason.get("type", "unknown"),
                             (time.perf_counter() - started_at) * 1000)
@@ -461,4 +466,6 @@ class RelayClient:
             if current not in ("QUEUED", "RUNNING", "RETRY_WAIT"):
                 raise RelayOutcomeUnknown(f"VPS invalid execution status {current!r}")
             await asyncio.sleep(self.poll_interval)
+        LOG.warning("upload_execution_timeout execution_id=%s error_type=TimeoutError http_status=na elapsed_ms=%.1f",
+                    execution_id, (time.perf_counter() - started_at) * 1000)
         raise RelayOutcomeUnknown("VPS execution timeout; R2 result is unknown")

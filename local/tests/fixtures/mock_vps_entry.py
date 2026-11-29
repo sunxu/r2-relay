@@ -29,6 +29,8 @@ def fake_r2(request: httpx.Request) -> httpx.Response:
     }
     with calls.open("a", encoding="utf-8") as out:
         out.write(json.dumps(entry) + "\n")
+    if "uploadId=forbidden" in key:
+        return httpx.Response(403, text="simulated permanent R2 failure")
     if attempts[key] == 1 and "uploadId=first" in key:
         return httpx.Response(502, text="simulated R2 transient failure")
     return httpx.Response(200, headers={"ETag": '"' + entry["body_md5"] + '"'})

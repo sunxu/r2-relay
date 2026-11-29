@@ -119,9 +119,15 @@ async def test_real_connect_to_real_https_vps_and_mock_r2(tmp_path):
                         assert result.status == 200
                         assert result.headers["ETag"] == f'"{expected}"'
                         assert await result.read() == b""
+                failed_url = ("https://acct.r2.cloudflarestorage.com/bucket/part.bin?"
+                              "uploadId=forbidden&partNumber=10")
+                with pytest.raises(aiohttp.ClientConnectionError):
+                    async with client.put(failed_url, data=body, ssl=context,
+                                          proxy=f"http://127.0.0.1:{proxy_port}") as result:
+                        pytest.fail(f"failed upload returned HTTP {result.status}")
             lines = [json.loads(line) for line in calls.read_text().splitlines()]
-            assert len(lines) == 3, lines
-            assert [x["attempt"] for x in lines] == [1, 2, 1]
+            assert len(lines) == 4, lines
+            assert [x["attempt"] for x in lines] == [1, 2, 1, 1]
             assert {x["body_md5"] for x in lines} == {expected}
             assert {x["content_length"] for x in lines} == {str(len(body))}
             assert {x["host"] for x in lines} == {"acct.r2.cloudflarestorage.com"}

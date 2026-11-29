@@ -117,7 +117,7 @@ async def test_relay_stage_timing_is_sanitized(caplog, hit):
 
     assert result.status == 403
     logs = [r.getMessage() for r in caplog.records
-            if r.name == "r2relay.local.timing"]
+            if r.name == "r2relay.local.timing" and r.getMessage().startswith("relay_timing ")]
     assert len(logs) == 1
     line = logs[0]
     assert f"cache={'HIT' if hit else 'MISS'}" in line
