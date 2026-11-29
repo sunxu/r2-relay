@@ -8,7 +8,7 @@ import os
 from mitmproxy import http
 
 from .config import Settings, load_settings
-from .relay import RelayClient, RelayUnavailable, RelayOutcomeUnknown, is_upload_part, is_r2_get
+from .relay import RelayClient, RelayUnavailable, is_upload_part, is_r2_get
 from .download import DownloadCoordinator
 from .local_range import LocalRangeDownloader
 from .disk_response import DiskResponseServer
@@ -150,46 +150,53 @@ class R2RelayAddon:
             # mitmproxy continues forwarding the original request to R2.
             return
         try:
-            result = await self.relay.upload(
-                req.pretty_url,
-                [(k, v) for k, v in req.headers.items(multi=True)],
-                body,
+            try:
+                result = await self.relay.upload(
+                    req.pretty_url,
+                    [(k, v) for k, v in req.headers.items(multi=True)],
+                    body,
+                )
+            except RelayUnavailable as exc:
+                LOG.warning("VPS unavailable; forwarding original request directly to R2: %s",
+                            type(exc).__name__)
+                return
+            if not 200 <= result.status < 300:
+                LOG.warning("R2 upload failed; killing flow: http_status=%s", result.status)
+                flow.kill()
+                return
+            # Set response only for confirmed successful upstream HTTP result.
+            # mitmproxy owns framing, so drop hop-by-hop / stale length headers.
+            response_headers = [(k, v) for k, v in result.headers
+                                if k.lower() not in {"content-length", "transfer-encoding",
+                                                     "connection", "keep-alive", "proxy-connection",
+                                                     "te", "trailer", "upgrade"}]
+            # .make(content=...) applies Content-Encoding from headers. Preserve
+            # the exact wire bytes already received from R2 instead of encoding twice.
+            encodings = [(k, v) for k, v in response_headers
+                         if k.lower() == "content-encoding"]
+            plain_headers = [(k, v) for k, v in response_headers
+                             if k.lower() != "content-encoding"]
+            flow.response = http.Response.make(
+                status_code=result.status,
+                content=result.body,
+                headers=[(k.encode("latin-1"), v.encode("latin-1"))
+                         for k, v in plain_headers],
             )
-        except RelayOutcomeUnknown as exc:
-            LOG.error("R2 outcome unknown; refusing a competing direct PUT: %s", exc)
+            for name, value in encodings:
+                flow.response.headers.add(name, value)
+            flow.response.headers["Content-Length"] = str(len(result.body))
+
+        except asyncio.CancelledError:
+            if getattr(flow, "killable", True):
+                flow.kill()
+            raise
+        except Exception as exc:
+            LOG.error("R2 upload relay failed; refusing a competing direct PUT: error_type=%s",
+                      type(exc).__name__)
+            if getattr(flow, "killable", True):
+                flow.kill()
+        finally:
             self._release(flow)
-            flow.kill()
-            return
-        except RelayUnavailable as exc:
-            LOG.warning("VPS unavailable; forwarding original request directly to R2: %s", exc)
-            self._release(flow)
-            return
-        self._release(flow)
-        if not 200 <= result.status < 300:
-            LOG.warning("R2 upload failed; killing flow: http_status=%s", result.status)
-            flow.kill()
-            return
-        # Set response only for confirmed successful upstream HTTP result.
-        # mitmproxy owns framing, so drop hop-by-hop / stale length headers.
-        response_headers = [(k, v) for k, v in result.headers
-                            if k.lower() not in {"content-length", "transfer-encoding",
-                                                 "connection", "keep-alive", "proxy-connection",
-                                                 "te", "trailer", "upgrade"}]
-        # .make(content=...) applies Content-Encoding from headers. Preserve
-        # the exact wire bytes already received from R2 instead of encoding twice.
-        encodings = [(k, v) for k, v in response_headers
-                     if k.lower() == "content-encoding"]
-        plain_headers = [(k, v) for k, v in response_headers
-                         if k.lower() != "content-encoding"]
-        flow.response = http.Response.make(
-            status_code=result.status,
-            content=result.body,
-            headers=[(k.encode("latin-1"), v.encode("latin-1"))
-                     for k, v in plain_headers],
-        )
-        for name, value in encodings:
-            flow.response.headers.add(name, value)
-        flow.response.headers["Content-Length"] = str(len(result.body))
 
     def responseheaders(self, flow: http.HTTPFlow) -> None:
         if getattr(flow, "metadata", {}).get("r2relay_download"):

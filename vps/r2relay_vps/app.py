@@ -98,7 +98,7 @@ class State:
                 raise
             except Exception as exc:
                 record["status"] = "FAILED"
-                record["relay_error"] = {"type": type(exc).__name__, "message": str(exc)}
+                record["relay_error"] = {"type": type(exc).__name__, "message": "R2 worker failed"}
             finally:
                 # A full response body can be up to 8 MiB. Without a separate
                 # retention budget, 512 terminal records could exhaust VPS RAM.
@@ -124,6 +124,7 @@ class State:
 
     def start(self, execution_id: str):
         record = self.executions[execution_id]
+        record["execution_id"] = execution_id
         entry = self.store.get(record["request"]["md5"])
         if entry is None:
             record["status"] = "FAILED"
@@ -255,23 +256,29 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
             if replay_only:
                 raise HTTPException(status_code=409, detail="original execution unavailable")
         if len(state.executions) >= state.max_executions or len(state.transfers) >= state.max_executions:
-            raise HTTPException(status_code=503, detail="VPS execution capacity reached")
+            # Explicit pre-admission refusal, not a generic proxy 503.
+            headers = {"X-R2-Relay-Not-Admitted": p.request_id} if (
+                p.schema_version == 2 and 1 <= len(p.request_id) <= 128
+                and all(c.isascii() and (c.isalnum() or c in "_-") for c in p.request_id)
+            ) else None
+            raise HTTPException(status_code=503, detail="VPS execution capacity reached",
+                                headers=headers)
         execution_id = secrets.token_urlsafe(20)
         state.executions[execution_id] = {
             "status": "QUEUED", "attempts": 0, "request": p.model_dump(), "created_at": time.time()
         }
         if state.store.get(p.md5) is not None:
             state.metrics["prepare_hit"] += 1
-            LOG.info("prepare HIT md5=%s size=%s execution=%s url=%s",
-                     p.md5, p.size, execution_id, p.r2_request.url)
+            LOG.info("prepare HIT md5=%s size=%s execution=%s",
+                     p.md5, p.size, execution_id)
             reply = {"status": "HIT", "execution_id": execution_id}
             if p.schema_version == 2:
                 state.executions[execution_id].update(prepare_reply=reply, upload_phase="STAGED")
             state.start(execution_id)
             return reply
         state.metrics["prepare_miss"] += 1
-        LOG.info("prepare MISS md5=%s size=%s execution=%s url=%s",
-                 p.md5, p.size, execution_id, p.r2_request.url)
+        LOG.info("prepare MISS md5=%s size=%s execution=%s",
+                 p.md5, p.size, execution_id)
         transfer_id = secrets.token_urlsafe(20)
         state.transfers[transfer_id] = (execution_id, p, time.time())
         reply = {"status": "MISS", "transfer_id": transfer_id, "execution_id": execution_id}
@@ -304,8 +311,20 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                 raise HTTPException(status_code=409, detail="transfer already receiving")
             state.receiving.add(transfer_id)
             record["upload_phase"] = "RECEIVING"
+        received_at = time.perf_counter()
         try:
-            entry = await state.store.put(p.md5, request.stream(), p.size)
+            if retry_protocol:
+                remaining = state.execution_ttl - (time.time() - _created)
+                if remaining <= 0:
+                    raise TimeoutError()
+                async with asyncio.timeout(remaining):
+                    entry = await state.store.put(p.md5, request.stream(), p.size)
+            else:
+                entry = await state.store.put(p.md5, request.stream(), p.size)
+        except TimeoutError as exc:
+            LOG.warning("upload_receive_timeout execution_id=%s error_type=%s http_status=408 elapsed_ms=%.1f",
+                        execution_id, type(exc).__name__, (time.perf_counter() - received_at) * 1000)
+            raise HTTPException(status_code=408, detail="transfer receive timeout") from exc
         except ClientDisconnect as exc:
             # The cache discards partial bodies; v2 retains the transfer for replay.
             raise HTTPException(status_code=408, detail="client disconnected") from exc
@@ -313,8 +332,8 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
             state.metrics["cache_unavailable"] += 1
-            LOG.warning("cache failure md5=%s execution=%s error=%s",
-                        p.md5, execution_id, exc)
+            LOG.warning("cache failure md5=%s execution_id=%s error_type=%s http_status=507 elapsed_ms=%.1f",
+                        p.md5, execution_id, type(exc).__name__, (time.perf_counter() - received_at) * 1000)
             # No R2 worker has been started. HTTP 507 explicitly authorizes
             # local direct fallback without a competing upload.
             record = state.executions.get(execution_id)
@@ -324,7 +343,7 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                     record["upload_phase"] = "FAILED"
                 record["finished_at"] = time.time()
                 record["relay_error"] = {
-                    "type": "CacheStorageUnavailable", "message": str(exc)
+                    "type": "CacheStorageUnavailable", "message": "VPS cache unavailable"
                 }
             raise HTTPException(status_code=507, detail="VPS cache unavailable") from exc
         finally:
