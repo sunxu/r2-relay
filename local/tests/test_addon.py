@@ -40,17 +40,21 @@ def flow(url=URL, body=b"hello", method="PUT", length=None):
     headers = http.Headers()
     if length is not None:
         headers["content-length"] = str(length)
-    return SimpleNamespace(
+    sample = SimpleNamespace(
         request=SimpleNamespace(
             method=method, pretty_url=url, raw_content=body, headers=headers,
             stream=False,
         ),
-        response=None,
+        response=None, killed=False,
     )
+    def kill():
+        sample.killed = True
+    sample.kill = kill
+    return sample
 
 
 @pytest.mark.asyncio
-async def test_r2_502_stays_r2_502_no_direct_fallback():
+async def test_r2_502_kills_flow_no_direct_fallback():
     relay = StubRelay(UpstreamResult(
         502, [("ETag", '"test"'), ("Content-Length", "100")], b"R2 failed"
     ))
@@ -60,9 +64,8 @@ async def test_r2_502_stays_r2_502_no_direct_fallback():
     await addon.request(f)
     assert len(relay.calls) == 1
     assert relay.calls[0][2] == b"hello"
-    assert f.response.status_code == 502
-    assert f.response.content == b"R2 failed"
-    assert f.response.headers["Content-Length"] == str(len(b"R2 failed"))
+    assert f.response is None
+    assert f.killed
 
 
 @pytest.mark.asyncio

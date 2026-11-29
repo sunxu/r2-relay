@@ -7,6 +7,7 @@ import base64
 import hashlib
 import logging
 import os
+import random
 import time
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
@@ -94,7 +95,7 @@ class RelayClient:
     def __init__(
         self, endpoint: str, token: str, *,
         client: httpx.AsyncClient | None = None,
-        request_timeout: float = 15.0,
+        request_timeout: float = 30.0,
         execution_timeout: float = 180.0,
         poll_interval: float = 0.2,
     ):
@@ -108,7 +109,9 @@ class RelayClient:
             verify=os.environ.get("R2_RELAY_VPS_CA_FILE") or True,
             follow_redirects=False,
         )
+        self.request_timeout = request_timeout
         self.execution_timeout = execution_timeout
+        self.upload_retry_delays = (0.5, 1.0, 2.0)
         self.poll_interval = poll_interval
         self.download_http_versions: list[str] = []
 
@@ -126,17 +129,25 @@ class RelayClient:
             if result.status_code == 507:
                 if method == "PUT" and path.startswith("/v1/parts/data/"):
                     # Only the data endpoint promises no R2 worker started.
-                    raise RelayStorageUnavailable("VPS rejected cache write before R2")
-                raise RelayOutcomeUnknown("unexpected VPS HTTP 507 outside cache staging")
+                    exc = RelayStorageUnavailable("VPS rejected cache write before R2")
+                    exc.http_status = 507
+                    raise exc
+                exc = RelayOutcomeUnknown("unexpected VPS HTTP 507 outside cache staging")
+                exc.http_status = 507
+                raise exc
             if result.status_code >= 500:
                 # A reverse proxy can emit 5xx after the backend has accepted
                 # Prepare and started a HIT PUT. Only failed TCP connect is
                 # provably safe for a direct fallback.
-                raise RelayOutcomeUnknown(f"VPS HTTP {result.status_code} is ambiguous")
-            if result.status_code >= 400:
+                exc = RelayOutcomeUnknown(f"VPS HTTP {result.status_code} is ambiguous")
+                exc.http_status = result.status_code
+                raise exc
+            if not 200 <= result.status_code < 300:
                 # Authentication/configuration and invalid protocol are not
                 # evidence of network unavailability; never bypass to R2.
-                raise RelayOutcomeUnknown(f"VPS protocol HTTP {result.status_code}")
+                exc = RelayOutcomeUnknown(f"VPS protocol HTTP {result.status_code}")
+                exc.http_status = result.status_code
+                raise exc
             return result
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             # Connection was not established: safe to bypass the VPS.
@@ -276,7 +287,7 @@ class RelayClient:
         started_at = time.perf_counter()
         content_md5 = hashlib.md5(body, usedforsecurity=False).hexdigest()
         prepare = {
-            "schema_version": 1,
+            "schema_version": 2,
             "request_id": __import__("secrets").token_urlsafe(12),
             "md5": content_md5,
             "size": len(body),
@@ -286,7 +297,73 @@ class RelayClient:
                 "headers": [[k, v] for k, v in headers if k.lower() not in HOP_HEADERS],
             },
         }
-        reply = await self._request("POST", "/v1/parts/prepare", json=prepare)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.execution_timeout
+        execution_id = None
+
+        def retryable(exc):
+            return (isinstance(exc, RelayUnavailable)
+                    or isinstance(exc.__cause__, (httpx.TransportError, TimeoutError))
+                    or getattr(exc, "http_status", None) in (408, 429, 500, 502, 503, 504))
+
+        async def backoff(attempt):
+            delay = self.upload_retry_delays[min(attempt, len(self.upload_retry_delays) - 1)]
+            delay += random.uniform(0, delay * 0.2)
+            if loop.time() + delay >= deadline:
+                raise RelayOutcomeUnknown("upload retry budget exhausted")
+            await asyncio.sleep(delay)
+
+        async def request(stage, method, path, **kwargs):
+            start = time.perf_counter()
+            try:
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    raise TimeoutError()
+                try:
+                    return await asyncio.wait_for(self._request(method, path, **kwargs),
+                                                  timeout=remaining)
+                except TimeoutError as exc:
+                    raise RelayOutcomeUnknown("upload request budget exhausted") from exc
+            except (RelayUnavailable, RelayOutcomeUnknown) as exc:
+                LOG.warning(
+                    "upload_request_failed stage=%s request_id=%s execution_id=%s "
+                    "error_type=%s http_status=%s elapsed_ms=%.1f",
+                    stage, prepare["request_id"], execution_id or "unknown",
+                    type(exc.__cause__ or exc).__name__, getattr(exc, "http_status", "na"),
+                    (time.perf_counter() - start) * 1000,
+                )
+                raise
+
+        async def query():
+            for attempt in range(4):
+                try:
+                    response = await request("query", "GET", f"/v1/executions/{execution_id}")
+                    try:
+                        return response.json()
+                    except (ValueError, TypeError) as exc:
+                        raise RelayOutcomeUnknown("VPS malformed execution result") from exc
+                except (RelayUnavailable, RelayOutcomeUnknown) as exc:
+                    if attempt == 3 or not retryable(exc):
+                        raise RelayOutcomeUnknown("VPS task exists but result query failed") from exc
+                    await backoff(attempt)
+
+        # Once any prepare might have arrived, never create another execution.
+        # v2 replay_only is rejected by an old server or a restarted server with
+        # no matching record, rather than launching an untracked R2 PUT.
+        ambiguous = False
+        for attempt in range(3):
+            try:
+                reply = await request("prepare", "POST", "/v1/parts/prepare",
+                                      params={"replay_only": "true"} if ambiguous else {},
+                                      json=prepare)
+                break
+            except (RelayUnavailable, RelayOutcomeUnknown) as exc:
+                ambiguous = ambiguous or isinstance(exc, RelayOutcomeUnknown)
+                if attempt == 2 or not retryable(exc):
+                    if ambiguous and isinstance(exc, RelayUnavailable):
+                        raise RelayOutcomeUnknown("VPS prepare outcome unknown") from exc
+                    raise
+                await backoff(attempt)
         prepared_at = time.perf_counter()
         vps_http_version = reply.http_version
         data_upload_ms: float | None = None
@@ -302,38 +379,45 @@ class RelayClient:
                 transfer = decision["transfer_id"]
             except KeyError as exc:
                 raise RelayOutcomeUnknown("VPS missing transfer_id") from exc
-            try:
-                data_started_at = time.perf_counter()
-                await self._request(
-                    "PUT", f"/v1/parts/data/{transfer}",
-                    headers={"X-Content-MD5-Hex": content_md5,
-                             "Content-Type": "application/octet-stream"},
-                    content=body,
-                )
-                data_upload_ms = (time.perf_counter() - data_started_at) * 1000
-                if data_upload_ms > 0:
-                    data_mbps = len(body) * 8 / (data_upload_ms * 1000)
-            except RelayStorageUnavailable:
-                # 507 is explicitly returned before any R2 worker can start.
-                raise
-            except (RelayUnavailable, RelayOutcomeUnknown) as exc:
-                # The VPS might have staged the full part and begun R2 PUT.
-                raise RelayOutcomeUnknown("VPS data transfer acknowledgement was lost") from exc
+            data_started_at = time.perf_counter()
+            recovered = None
+            for attempt in range(3):
+                try:
+                    await request("data", "PUT", f"/v1/parts/data/{transfer}",
+                                  headers={"X-Content-MD5-Hex": content_md5,
+                                           "Content-Type": "application/octet-stream"},
+                                  content=body)
+                    break
+                except RelayStorageUnavailable:
+                    raise
+                except (RelayUnavailable, RelayOutcomeUnknown) as exc:
+                    # Reconcile even after the last attempt; only re-send if the
+                    # server explicitly confirms the same execution awaits bytes.
+                    try:
+                        recovered = await query()
+                        while recovered.get("upload_phase") == "RECEIVING":
+                            await backoff(0)
+                            recovered = await query()
+                    except RelayOutcomeUnknown as query_exc:
+                        raise RelayOutcomeUnknown("VPS data transfer acknowledgement was lost") from query_exc
+                    if recovered.get("upload_phase") == "STAGED" or recovered.get("status") in EXECUTION_TERMINAL:
+                        break
+                    if (attempt == 2 or recovered.get("upload_phase") != "AWAITING_DATA"
+                            or not (retryable(exc) or getattr(exc, "http_status", None) == 409)):
+                        raise RelayOutcomeUnknown("VPS data transfer acknowledgement was lost") from exc
+                    await backoff(attempt)
+            data_upload_ms = (time.perf_counter() - data_started_at) * 1000
+            if data_upload_ms > 0:
+                data_mbps = len(body) * 8 / (data_upload_ms * 1000)
         elif status != "HIT":
             raise RelayOutcomeUnknown(f"VPS invalid cache status {status!r}")
 
         execution_started_at = time.perf_counter()
         poll_count = 0
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.execution_timeout
         while loop.time() < deadline:
+            data = await query()
+            poll_count += 1
             try:
-                result = await self._request("GET", f"/v1/executions/{execution_id}")
-                poll_count += 1
-            except RelayUnavailable as exc:
-                raise RelayOutcomeUnknown("VPS task exists but result query failed") from exc
-            try:
-                data = result.json()
                 current = data["status"]
             except (ValueError, TypeError, KeyError) as exc:
                 raise RelayOutcomeUnknown("VPS malformed execution result") from exc
@@ -363,10 +447,17 @@ class RelayClient:
                         (finished_at - started_at) * 1000, poll_count,
                         upstream_result.status, vps_http_version,
                     )
+                    if not 200 <= upstream_result.status < 300:
+                        LOG.warning("upload_final_failure execution_id=%s http_status=%s elapsed_ms=%.1f",
+                                    execution_id, upstream_result.status,
+                                    (finished_at - started_at) * 1000)
                     return upstream_result
                 # No R2 status existed. Do not claim the error came from R2.
                 reason = data.get("relay_error", {})
-                raise RelayOutcomeUnknown(f"VPS execution ended without R2 response: {reason}")
+                LOG.warning("upload_execution_failed execution_id=%s error_type=%s http_status=na elapsed_ms=%.1f",
+                            execution_id, reason.get("type", "unknown"),
+                            (time.perf_counter() - started_at) * 1000)
+                raise RelayOutcomeUnknown("VPS execution ended without R2 response")
             if current not in ("QUEUED", "RUNNING", "RETRY_WAIT"):
                 raise RelayOutcomeUnknown(f"VPS invalid execution status {current!r}")
             await asyncio.sleep(self.poll_interval)

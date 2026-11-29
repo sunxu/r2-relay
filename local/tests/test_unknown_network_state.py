@@ -21,7 +21,7 @@ async def test_vps_query_transport_lost_after_hit_is_unknown_not_direct():
                 "https://abc.r2.cloudflarestorage.com/b/k?uploadId=x&partNumber=1",
                 [], b"body"
             )
-    assert requests == ["/v1/parts/prepare", "/v1/executions/ex"]
+    assert requests == ["/v1/parts/prepare"] + ["/v1/executions/ex"] * 4
 
 
 @pytest.mark.asyncio

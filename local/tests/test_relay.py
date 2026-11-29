@@ -170,6 +170,7 @@ async def test_relay_client_sets_httpx_protocol_flag(monkeypatch, value, expecte
     try:
         assert len(created) == 1
         assert created[0]["http2"] is expected
+        assert created[0]["timeout"] == 30.0
         assert created[0]["trust_env"] is False
         assert created[0]["follow_redirects"] is False
     finally:

@@ -96,7 +96,7 @@ def test_parallel_memory_reservations_remain_within_budget():
 
 
 @pytest.mark.asyncio
-async def test_client_receives_full_128_kib_R2_error_body():
+async def test_client_disconnects_on_full_128_kib_R2_error_body():
     body = b"E" * (128 * 1024)
     addon = R2RelayAddon(StubRelay(result=__import__(
         "r2relay_local.relay", fromlist=["UpstreamResult"]
@@ -104,6 +104,6 @@ async def test_client_receives_full_128_kib_R2_error_body():
     f = flow(body=b"part", length=4)
     addon.requestheaders(f)
     await addon.request(f)
-    assert f.response.status_code == 403
-    assert f.response.content == body
+    assert f.response is None
+    assert f.killed
     assert addon.reserved_bytes == 0

@@ -156,18 +156,18 @@ class R2RelayAddon:
         except RelayOutcomeUnknown as exc:
             LOG.error("R2 outcome unknown; refusing a competing direct PUT: %s", exc)
             self._release(flow)
-            flow.response = http.Response.make(
-                status_code=502,
-                content=b"R2 Relay: upload outcome unknown; retry through original client",
-                headers={"Content-Type": "text/plain"},
-            )
+            flow.kill()
             return
         except RelayUnavailable as exc:
             LOG.warning("VPS unavailable; forwarding original request directly to R2: %s", exc)
             self._release(flow)
             return
         self._release(flow)
-        # Set response only for confirmed real upstream HTTP result.
+        if not 200 <= result.status < 300:
+            LOG.warning("R2 upload failed; killing flow: http_status=%s", result.status)
+            flow.kill()
+            return
+        # Set response only for confirmed successful upstream HTTP result.
         # mitmproxy owns framing, so drop hop-by-hop / stale length headers.
         response_headers = [(k, v) for k, v in result.headers
                             if k.lower() not in {"content-length", "transfer-encoding",

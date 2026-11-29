@@ -35,8 +35,8 @@ async def test_unknown_outcome_never_bypasses_to_direct_r2():
     sample = flow(body=b"abc", length=3)
     addon.requestheaders(sample)
     await addon.request(sample)
-    assert sample.response.status_code == 502
-    assert b"outcome unknown" in sample.response.content
+    assert sample.response is None
+    assert sample.killed
     assert addon.reserved_bytes == 0
 
 
