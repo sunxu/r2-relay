@@ -91,7 +91,7 @@ def validate(root=ROOT, mode="template", vps_env=None, local_env=None):
         "R2_RELAY_MAX_EXECUTIONS": (1, None),
         "R2_RELAY_MAX_CONCURRENT": (1, None),
         "R2_RELAY_EXECUTION_TTL": (1, None),
-        "R2_RELAY_MAX_PART_BYTES": (1, 33554432),
+        "R2_RELAY_MAX_PART_BYTES": (1, 536870912),
         "R2_RELAY_MIN_FREE_BYTES": (1, None),
         "R2_RELAY_MAX_RETAINED_RESULT_BYTES": (1, None),
     }

@@ -29,8 +29,8 @@ def test_default_templates_pass(tmp_path):
     ("vps.service", "ProtectSystem=strict", "ProtectSystem=false"),
     ("Caddyfile.example", ":8443", ":443"),
     ("Caddyfile.example", "reverse_proxy 127.0.0.1:18085", "reverse_proxy 0.0.0.0:18085"),
-    ("vps.env.example", "R2_RELAY_MAX_PART_BYTES=33554432",
-     "R2_RELAY_MAX_PART_BYTES=999999999"),
+    ("vps.env.example", "R2_RELAY_MAX_PART_BYTES=536870912",
+     "R2_RELAY_MAX_PART_BYTES=536870913"),
     ("local.env.example", "https://YOUR_VPS_HOST:8443", "http://YOUR_VPS_HOST:8443"),
 ])
 def test_reject_invalid_config(tmp_path, file, old, new):
