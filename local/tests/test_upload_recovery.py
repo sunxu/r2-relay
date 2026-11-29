@@ -7,7 +7,7 @@ import logging
 import httpx
 import pytest
 
-from r2relay_local.relay import RelayClient, RelayOutcomeUnknown
+from r2relay_local.relay import RelayClient, RelayOutcomeUnknown, RelayUnavailable, RelayStorageUnavailable
 from r2relay_vps.app import create_app
 from r2relay_vps.cache import CacheStore
 
@@ -125,6 +125,7 @@ async def test_total_budget_applies_across_prepare_and_data():
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         default = RelayClient("https://vps", "test", client=client)
         assert default.execution_timeout == 75
+        assert default.poll_interval == 0.6
         relay = RelayClient("https://vps", "test", client=client, execution_timeout=0.15)
         with pytest.raises(RelayOutcomeUnknown):
             await asyncio.wait_for(relay.upload(URL, [], BODY), timeout=2)
@@ -216,3 +217,159 @@ async def test_expired_receiver_releases_temp_and_transfer(tmp_path):
     assert not state.tasks
     assert not list(tmp_path.rglob("*.tmp"))
     assert not list(tmp_path.rglob("*.part"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["capacity", "capacity_connect", "ambiguous_connect",
+                                   "capacity_ambiguous", "wrong_marker", "pool_only"])
+async def test_capacity_fallback_requires_all_attempts_definitive(tmp_path, fault):
+    app = create_app(CacheStore(tmp_path), token="test")
+    state = app.state.relay
+    state.max_executions = 0
+    transport = httpx.ASGITransport(app=app)
+    attempts = []
+    async def handler(request):
+        assert request.url.path == "/v1/parts/prepare"
+        attempts.append(request.url.params.get("replay_only"))
+        n = len(attempts)
+        if fault == "pool_only":
+            raise httpx.PoolTimeout("not sent")
+        if fault == "wrong_marker":
+            return httpx.Response(503, headers={"X-R2-Relay-Not-Admitted": "different"})
+        if fault == "ambiguous_connect":
+            if n == 1:
+                raise httpx.ReadError("unknown")
+            raise httpx.ConnectError("not connected")
+        if fault == "capacity_ambiguous" and n == 2:
+            raise httpx.ReadError("unknown")
+        if fault == "capacity_connect" and n > 1:
+            raise httpx.ConnectError("not connected")
+        return await transport.handle_async_request(request)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        relay = RelayClient("https://vps", "test", client=client)
+        relay.upload_retry_delays = (0, 0, 0)
+        if fault in ("capacity", "capacity_connect"):
+            with pytest.raises(RelayUnavailable) as caught:
+                await relay.upload(URL, [], BODY)
+            assert caught.value.http_status == 503
+            assert attempts == [None, None, None]
+        else:
+            with pytest.raises(RelayOutcomeUnknown):
+                await relay.upload(URL, [], BODY)
+            if fault == "ambiguous_connect":
+                assert attempts == [None, "true", "true"]
+            if fault == "capacity_ambiguous":
+                assert attempts == [None, None, "true"]
+    assert not state.executions
+    assert not state.tasks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [False, True])
+async def test_real_cache_refusal_is_safe_even_if_ack_lost(tmp_path, monkeypatch, lost):
+    store = CacheStore(tmp_path)
+    async def refused(*args):
+        raise OSError("disk full")
+    monkeypatch.setattr(store, "put", refused)
+    calls = []
+    app = create_app(store, token="test", r2_transport=httpx.MockTransport(
+        lambda r: calls.append(r) or httpx.Response(200)))
+    transport = httpx.ASGITransport(app=app)
+    polls = []
+    async def handler(request):
+        response = await transport.handle_async_request(request)
+        if "/data/" in request.url.path:
+            assert response.status_code == 507
+            if lost:
+                await response.aclose()
+                raise httpx.ReadError("lost 507")
+        if "/executions/" in request.url.path:
+            polls.append(request.url.path)
+        return response
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        relay = RelayClient("https://vps", "test", client=client)
+        with pytest.raises(RelayStorageUnavailable) as caught:
+            await relay.upload(URL, [], BODY)
+        assert caught.value.http_status == 507
+    assert len(polls) == int(lost)
+    record = next(iter(app.state.relay.executions.values()))
+    assert record["status"] == "FAILED" and record["attempts"] == 0
+    assert not app.state.relay.tasks and not calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    {"execution_id": "other"}, {"execution_id": None}, {"attempts": 1},
+    {"attempts": False}, {"attempts": None}, {"upload_phase": "STAGED"},
+    {"relay_error": {"type": "TransferExpired"}},
+    {"upstream_response": {"status_code": 507}},
+])
+async def test_cache_refusal_recovery_requires_complete_evidence(change):
+    def handler(request):
+        if request.url.path.endswith("/prepare"):
+            return httpx.Response(200, json={"status": "MISS", "execution_id": "e", "transfer_id": "t"})
+        if "/data/" in request.url.path:
+            raise httpx.ReadError("ack lost")
+        return httpx.Response(200, json={
+            "execution_id": "e", "status": "FAILED", "upload_phase": "FAILED",
+            "attempts": 0, "relay_error": {"type": "CacheStorageUnavailable"}, **change})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(RelayOutcomeUnknown):
+            await RelayClient("https://vps", "test", client=client).upload(URL, [], BODY)
+
+
+@pytest.mark.asyncio
+async def test_hit_ack_lost_then_restart_does_not_create_competing_worker(tmp_path):
+    store = CacheStore(tmp_path)
+    async def chunks():
+        yield BODY
+    await store.put(hashlib.md5(BODY).hexdigest(), chunks(), len(BODY))
+    calls = []
+    r2 = httpx.MockTransport(lambda r: calls.append(r.content) or httpx.Response(200))
+    first = create_app(store, token="test", r2_transport=r2)
+    transport = httpx.ASGITransport(app=first)
+    replacement = None
+    async def handler(request):
+        nonlocal transport, replacement
+        response = await transport.handle_async_request(request)
+        if replacement is None:
+            assert response.json()["status"] == "HIT"
+            await asyncio.gather(*list(first.state.relay.tasks))
+            await response.aclose()
+            replacement = create_app(CacheStore(tmp_path), token="test", r2_transport=r2)
+            transport = httpx.ASGITransport(app=replacement)
+            raise httpx.ReadError("lost HIT ack and restart")
+        assert request.url.params.get("replay_only") == "true"
+        return response
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        relay = RelayClient("https://vps", "test", client=client)
+        relay.upload_retry_delays = (0, 0, 0)
+        with pytest.raises(RelayOutcomeUnknown):
+            await relay.upload(URL, [], BODY)
+    assert calls == [BODY]
+    assert replacement is not None and not replacement.state.relay.executions
+
+
+@pytest.mark.asyncio
+async def test_budget_expiry_does_not_cancel_or_duplicate_running_worker(tmp_path):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+    async def r2(request):
+        calls.append(request.content)
+        entered.set()
+        await release.wait()
+        return httpx.Response(200)
+    app = create_app(CacheStore(tmp_path), token="test", r2_transport=httpx.MockTransport(r2))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as client:
+        relay = RelayClient("https://vps", "test", client=client, execution_timeout=0.3)
+        try:
+            with pytest.raises(RelayOutcomeUnknown):
+                await asyncio.wait_for(relay.upload(URL, [], BODY), 2)
+            assert entered.is_set()
+            assert len(app.state.relay.tasks) == 1
+            assert calls == [BODY]
+        finally:
+            release.set()
+            await asyncio.gather(*list(app.state.relay.tasks))
+    assert len(app.state.relay.executions) == 1
+    assert calls == [BODY]

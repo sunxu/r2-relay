@@ -13,6 +13,7 @@ import subprocess
 import sys
 
 import aiohttp
+import httpx
 import pytest
 
 
@@ -83,6 +84,7 @@ async def test_real_connect_to_real_https_vps_and_mock_r2(tmp_path):
         shutil.which("mitmdump"), "--mode", "regular",
         "--listen-host", "127.0.0.1", "--listen-port", str(proxy_port),
         "--set", f"confdir={proxy_conf}", "--set", "upstream_cert=false",
+        "--set", "connection_strategy=lazy",
         "--allow-hosts", r".*\.r2\.cloudflarestorage\.com(:443)?$",
         "-s", str(entry),
     ]
@@ -127,9 +129,21 @@ async def test_real_connect_to_real_https_vps_and_mock_r2(tmp_path):
                     async with client.put(failed_url, data=body, ssl=context,
                                           proxy=f"http://127.0.0.1:{proxy_port}") as result:
                         pytest.fail(f"failed upload returned HTTP {result.status}")
+            # Independently verify the original caller -> mitmproxy HTTP/2
+            # leg (not just the relay client's VPS-facing HTTP/2).
+            async with httpx.AsyncClient(http2=True, verify=context, trust_env=False,
+                                         proxy=f"http://127.0.0.1:{proxy_port}", timeout=30) as h2:
+                h2_url = ("https://acct.r2.cloudflarestorage.com/bucket/part.bin?"
+                          "uploadId=h2success&partNumber=10")
+                response = await h2.put(h2_url, content=body)
+                assert response.http_version == "HTTP/2"
+                assert response.status_code == 200
+                assert response.headers["ETag"] == f'"{expected}"'
+                with pytest.raises(httpx.TransportError):
+                    await h2.put(h2_url.replace("h2success", "forbidden-h2"), content=body)
             lines = [json.loads(line) for line in calls.read_text().splitlines()]
-            assert len(lines) == 4, lines
-            assert [x["attempt"] for x in lines] == [1, 2, 1, 1]
+            assert len(lines) == 6, lines
+            assert [x["attempt"] for x in lines] == [1, 2, 1, 1, 1, 1]
             assert {x["body_md5"] for x in lines} == {expected}
             assert {x["content_length"] for x in lines} == {str(len(body))}
             assert {x["host"] for x in lines} == {"acct.r2.cloudflarestorage.com"}

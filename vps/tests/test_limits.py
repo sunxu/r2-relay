@@ -42,3 +42,22 @@ def test_stale_transfer_is_failed_and_record_eventually_removed(tmp_path, monkey
     monkeypatch.setattr("r2relay_vps.app.time.time", lambda: 1022)
     state.prune()
     assert "e1" not in state.executions
+
+
+@pytest.mark.asyncio
+async def test_default_upload_limit_is_512_mib_without_large_allocation(tmp_path, monkeypatch):
+    monkeypatch.delenv("R2_RELAY_MAX_PART_BYTES", raising=False)
+    app = create_app(CacheStore(tmp_path), token="test")
+    payload = {"schema_version": 2, "request_id": "boundary", "md5": "a" * 32,
+               "size": 512 * 1024 * 1024,
+               "r2_request": {"method": "PUT",
+                   "url": "https://abc.r2.cloudflarestorage.com/b/k?uploadId=a&partNumber=1"}}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        headers = {"Authorization": "Bearer test"}
+        accepted = await client.post("/v1/parts/prepare", headers=headers, json=payload)
+        assert accepted.status_code == 200 and accepted.json()["status"] == "MISS"
+        rejected = await client.post("/v1/parts/prepare", headers=headers,
+            json={**payload, "request_id": "over", "size": payload["size"] + 1})
+        assert rejected.status_code == 413
+    assert len(app.state.relay.executions) == 1
+    assert not app.state.relay.tasks
