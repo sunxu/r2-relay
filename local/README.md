@@ -74,6 +74,8 @@ max_temp_mib = 0
 temp_dir = "~/.cache/r2-relay/downloads"
 
 [download.remote]
+total_timeout_seconds = 900
+poll_interval_ms = 200
 max_concurrency = 16
 global_max_concurrency = 32
 small_response_memory_mib = 0
@@ -114,3 +116,8 @@ enabled = false
 Stage 2 的 Mock R2 全栈验收已覆盖 mitmproxy CONNECT、Caddy TLS/HTTP/2、VPS、16 MiB Part 组装和 Loopback 流式返回。真实 Cloudflare R2 验收必须在 VPS 下载服务部署并启用后，由操作者提供一条有效签名 GET 请求。
 
 操作步骤见 [真实 R2 GET 验收手册](../docs/R2_DOWNLOAD_REAL_R2_ACCEPTANCE_CN.md)。手册先建立 25 MiB 对象的 R2 直连 Range 基线，再使用权限为 0600 的本地 JSON 请求描述文件运行 `local/poc/real_r2_download_acceptance.py`。脚本只输出状态码、长度、SHA-256、HTTP 版本及 VPS/本地清理结果，不输出签名 URL 或请求头；`PASS_REAL` 要求远端任务删除成功且本地临时资源释放。脚本直接验证 RelayClient → VPS → R2；随后手册还要求用 curl 经本地 18585 再完成一次真实 mitmproxy GET。该脚本不会在 CI 中运行，也不会部署或启用 VPS 下载服务。
+
+
+### 上传与 Remote 下载时间预算（独立配置）
+
+`upload.total_timeout_seconds` 默认 75 秒，仅用于 UploadPart；上传轮询保持 600 ms。`download.remote.total_timeout_seconds` 默认 900 秒，从 VPS 创建 GET 任务成功后开始，用于等待响应头、READY Part、完整性检查与本地取回，以及独立的小响应内存准入等待；不是整个调用方 HTTP 请求的硬截止时间。`download.remote.poll_interval_ms` 默认 200 毫秒。两项均为正整数，旧 TOML 自动继承默认值。Remote 单次 HTTP 操作超时和 Local Range 下载机制不变。若此前临时将上传预算设为 900 秒，应按需恢复 75 秒。修改后重启 Mac 代理；无需更新 VPS。

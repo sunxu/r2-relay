@@ -64,3 +64,5 @@
 - 本地非预期异常安全终止，取消释放内存；上传业务日志及 VPS HTTPX PUT 请求日志脱敏，新增阶段重试与最终结果统计。
 
 - Owner 确认 VPS 最大分片 512 MiB，默认代码及部署示例对齐；默认上传轮询 600ms。明确容量拒绝及丢失缓存 507 的严格终态恢复遵循现行 RLY-012。
+
+- RLY-006/029/033/039：上传预算和轮询仅用于 PUT；Mac Remote 下载使用独立 TOML `download.remote.total_timeout_seconds`（默认 900 秒）和 `download.remote.poll_interval_ms`（默认 200 毫秒），正整数，旧配置继承；GET 不再读取上传执行预算或轮询间隔。保持既有下载协议、单次 HTTP 超时及 Local 后端不变。

@@ -63,10 +63,13 @@ class R2RelayAddon:
         if self.settings.download_backend == "remote":
             LOG.info(
                 "download.remote config loaded max_concurrency=%d "
-                "global_max_concurrency=%d small_response_memory_mib=%d",
+                "global_max_concurrency=%d small_response_memory_mib=%d "
+                "total_timeout_seconds=%d poll_interval_ms=%d",
                 self.settings.download_max_concurrency,
                 self.settings.download_global_max_concurrency,
                 self.settings.download_small_memory_bytes // (1024 * 1024),
+                self.settings.download_remote_total_timeout_seconds,
+                self.settings.download_remote_poll_interval_ms,
             )
         else:
             LOG.info(
