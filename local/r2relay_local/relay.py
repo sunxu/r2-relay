@@ -100,7 +100,7 @@ class RelayClient:
         client: httpx.AsyncClient | None = None,
         request_timeout: float = 30.0,
         execution_timeout: float = DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS,
-        poll_interval: float = 0.2,
+        poll_interval: float = 0.6,
     ):
         if not endpoint.startswith("https://") and client is None:
             raise ValueError("VPS relay must use HTTPS")
@@ -388,6 +388,7 @@ class RelayClient:
             # no matching record, rather than launching an untracked R2 PUT.
             ambiguous = False
             all_connect_failures = True
+            capacity_refused = False
             for attempt in range(3):
                 try:
                     if attempt:
@@ -402,8 +403,13 @@ class RelayClient:
                                 or isinstance(exc.__cause__, httpx.PoolTimeout)
                                 or getattr(exc, "prepare_not_admitted", False))
                     all_connect_failures = all_connect_failures and isinstance(exc, RelayUnavailable)
+                    capacity_refused = capacity_refused or getattr(exc, "prepare_not_admitted", False)
                     ambiguous = ambiguous or not definite
                     if attempt == 2 or not retryable(exc):
+                        if not ambiguous and capacity_refused:
+                            refusal = RelayUnavailable("VPS capacity refused all possible admissions")
+                            refusal.http_status = 503
+                            raise refusal from exc
                         if isinstance(exc, RelayUnavailable) and (ambiguous or not all_connect_failures):
                             raise RelayOutcomeUnknown("VPS prepare outcome unknown") from exc
                         raise
@@ -454,7 +460,7 @@ class RelayClient:
                         try:
                             recovered = await query()
                             while recovered.get("upload_phase") == "RECEIVING":
-                                await backoff(0)
+                                await asyncio.sleep(min(self.poll_interval, max(0, deadline - loop.time())))
                                 recovered = await query()
                         except RelayOutcomeUnknown as query_exc:
                             raise RelayOutcomeUnknown("VPS data transfer acknowledgement was lost") from query_exc
@@ -481,6 +487,19 @@ class RelayClient:
                     raise RelayOutcomeUnknown("VPS malformed execution result") from exc
                 if current in EXECUTION_TERMINAL:
                     upstream = data.get("upstream_response")
+                    # A matching terminal cache-write refusal is the same
+                    # safe evidence as a marked data 507, even if its ACK was lost.
+                    reason = data.get("relay_error")
+                    if (status == "MISS" and current == "FAILED"
+                            and data.get("execution_id") == execution_id
+                            and data.get("upload_phase") == "FAILED"
+                            and type(data.get("attempts")) is int and data["attempts"] == 0
+                            and isinstance(reason, dict) and reason.get("type") == "CacheStorageUnavailable"
+                            and upstream is None):
+                        recovery_used = True
+                        refusal = RelayStorageUnavailable("VPS cache rejection recovered from execution result")
+                        refusal.http_status = 507
+                        raise refusal
                     if upstream is not None:
                         try:
                             if not isinstance(upstream, dict) or upstream.get("body_truncated"):

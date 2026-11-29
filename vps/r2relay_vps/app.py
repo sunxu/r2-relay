@@ -227,7 +227,7 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
         authorize(authorization)
         if p.schema_version not in (1, 2) or not MD5_PATTERN.fullmatch(p.md5):
             raise HTTPException(status_code=400, detail="invalid schema or md5")
-        max_part_bytes = int(os.environ.get("R2_RELAY_MAX_PART_BYTES", str(32 * 1024 * 1024)))
+        max_part_bytes = int(os.environ.get("R2_RELAY_MAX_PART_BYTES", str(512 * 1024 * 1024)))
         if p.size > max_part_bytes:
             raise HTTPException(status_code=413, detail="part exceeds configured maximum")
         try:
