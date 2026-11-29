@@ -333,6 +333,7 @@ async def test_hit_ack_lost_then_restart_does_not_create_competing_worker(tmp_pa
         nonlocal transport, replacement
         response = await transport.handle_async_request(request)
         if replacement is None:
+            await response.aread()
             assert response.json()["status"] == "HIT"
             await asyncio.gather(*list(first.state.relay.tasks))
             await response.aclose()
