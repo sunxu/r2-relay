@@ -170,7 +170,7 @@ class DownloadCoordinator:
             raise DownloadRelayError("VPS 将大响应错误标记为 small 模式")
         await asyncio.wait_for(
             self.memory_budget.acquire(size),
-            timeout=self.relay.execution_timeout,
+            timeout=self.settings.download_remote_total_timeout_seconds,
         )
         try:
             async with self.global_semaphore:
@@ -442,7 +442,7 @@ class DownloadCoordinator:
                         cleanup=cleanup,
                     )
 
-                await asyncio.sleep(self.relay.poll_interval)
+                await asyncio.sleep(self.settings.download_remote_poll_interval_ms / 1000)
 
         finally:
             for task in inflight.values():
@@ -475,7 +475,7 @@ class DownloadCoordinator:
                 return await self._download_large(
                     task_id, manifest, deadline=deadline, progress=progress,
                 )
-            await asyncio.sleep(self.relay.poll_interval)
+            await asyncio.sleep(self.settings.download_remote_poll_interval_ms / 1000)
             manifest = None
         raise DownloadRelayError("等待 VPS R2 GET 任务超时")
 
@@ -534,7 +534,7 @@ class DownloadCoordinator:
         try:
             created = await self.relay.download_create(secrets.token_urlsafe(18), url, headers)
             task_id = created["task_id"]
-            deadline = asyncio.get_running_loop().time() + self.relay.execution_timeout
+            deadline = asyncio.get_running_loop().time() + self.settings.download_remote_total_timeout_seconds
             manifest: dict | None = None
             while asyncio.get_running_loop().time() < deadline:
                 manifest = await self.relay.download_manifest(task_id)
@@ -542,7 +542,7 @@ class DownloadCoordinator:
                     raise DownloadRelayError("R2 响应头尚未交付时 VPS 任务已失败")
                 if manifest.get("status_code") is not None:
                     break
-                await asyncio.sleep(self.relay.poll_interval)
+                await asyncio.sleep(self.settings.download_remote_poll_interval_ms / 1000)
             else:
                 raise DownloadRelayError("等待 R2 原始响应头超时")
             status = int(manifest["status_code"])
@@ -639,7 +639,7 @@ class DownloadCoordinator:
             request_id = secrets.token_urlsafe(18)
             created = await self.relay.download_create(request_id, url, headers)
             task_id = created["task_id"]
-            deadline = asyncio.get_running_loop().time() + self.relay.execution_timeout
+            deadline = asyncio.get_running_loop().time() + self.settings.download_remote_total_timeout_seconds
             return await self._complete_task(task_id, None, deadline)
         except asyncio.CancelledError:
             if task_id is not None:

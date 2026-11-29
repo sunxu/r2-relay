@@ -34,6 +34,8 @@ def local_settings(tmp_path, **overrides):
         download_enabled=True,
         download_max_concurrency=4,
         download_global_max_concurrency=8,
+        download_remote_total_timeout_seconds=10,
+        download_remote_poll_interval_ms=2,
         download_small_memory_bytes=24 * MIB,
         download_max_temp_bytes=64 * MIB,
         download_temp_dir=tmp_path / "local-downloads",
@@ -97,7 +99,7 @@ async def test_mac_download_small_response_uses_bounded_memory_and_preserves_r2_
     )
     relay = RelayClient(
         "https://vps.test", "download-test-token",
-        client=transport, execution_timeout=10, poll_interval=0.002,
+        client=transport,
     )
     coordinator = DownloadCoordinator(relay, local_settings(tmp_path))
     try:
@@ -129,7 +131,7 @@ async def test_mac_download_large_response_fetches_ready_parts_into_one_file(tmp
     )
     relay = RelayClient(
         "https://vps.test", "download-test-token",
-        client=transport, execution_timeout=10, poll_interval=0.002,
+        client=transport,
     )
     coordinator = DownloadCoordinator(relay, local_settings(tmp_path))
     try:
@@ -242,7 +244,7 @@ async def test_plan_b_headers_and_verified_first_part_arrive_before_vps_complete
     )
     relay = RelayClient(
         "https://vps.test", "download-test-token",
-        client=transport, execution_timeout=30, poll_interval=0.002,
+        client=transport,
     )
     coordinator = DownloadCoordinator(relay, local_settings(tmp_path))
     disk = DiskResponseServer()
@@ -307,7 +309,7 @@ async def test_plan_b_first_verified_part_has_download_bandwidth_priority(tmp_pa
     )
     relay = RelayClient(
         "https://vps.test", "download-test-token",
-        client=transport, execution_timeout=30, poll_interval=0.002,
+        client=transport,
     )
     started = []
     first_started = asyncio.Event()
@@ -486,8 +488,6 @@ async def test_plan_b_completed_bytes_client_close_during_cleanup_is_not_truncat
 @pytest.mark.asyncio
 async def test_plan_b_304_content_length_is_metadata_not_body_allocation(tmp_path):
     class NotModifiedRelay:
-        execution_timeout = 5
-        poll_interval = 0.001
         deleted = False
 
         async def download_create(self, request_id, url, headers):
@@ -659,7 +659,7 @@ async def test_mac_unknown_length_download_waits_for_complete_then_assembles(tmp
     )
     relay = RelayClient(
         "https://vps.test", "download-test-token",
-        client=transport, execution_timeout=10, poll_interval=0.002,
+        client=transport,
     )
     coordinator = DownloadCoordinator(relay, local_settings(tmp_path))
     try:
@@ -683,7 +683,7 @@ async def test_mac_download_fails_closed_when_large_object_exceeds_temp_budget(t
     )
     relay = RelayClient(
         "https://vps.test", "download-test-token",
-        client=transport, execution_timeout=10, poll_interval=0.002,
+        client=transport,
     )
     coordinator = DownloadCoordinator(
         relay,
@@ -717,8 +717,6 @@ class _FakePartResponse:
 
 
 class _ConcurrencyRelay:
-    poll_interval = 0.001
-    execution_timeout = 5
 
     def __init__(self, part_count):
         import hashlib
@@ -954,8 +952,6 @@ async def test_close_waits_for_blocking_pwrite_before_fd_file_and_process_lock_c
     }
 
     class BlockingWriteRelay:
-        execution_timeout = 5
-        poll_interval = 0.001
 
         async def download_create(self, request_id, url, headers):
             return {"task_id": "blocking-write-task"}
@@ -1047,3 +1043,80 @@ async def test_close_waits_for_blocking_pwrite_before_fd_file_and_process_lock_c
             await asyncio.gather(download_task, return_exceptions=True)
         if lock_probe is not None:
             lock_probe.close()
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_remote_download_ignores_upload_budget_and_poll_interval(tmp_path, streaming):
+    # A successful download must outlive the upload budget and must not sleep
+    # for the upload polling interval. Both header and completion polling are used.
+    body = b"separate timeout"
+    class DelayedRelay:
+        execution_timeout = 0.001
+        poll_interval = 10
+        count = 0
+        async def download_create(self, request_id, url, headers):
+            return {"task_id": "separate"}
+        async def download_manifest(self, task_id):
+            self.count += 1
+            await asyncio.sleep(0.01)
+            return {
+                "status": "COMPLETE" if self.count >= 3 else "RECEIVING",
+                "mode": "small" if self.count >= 2 else None,
+                "status_code": 200 if self.count >= 2 else None,
+                "headers": [("Content-Length", str(len(body)))],
+                "total_size": len(body), "expected_size": len(body),
+            }
+        async def download_body(self, task_id, *, max_bytes):
+            return bytearray(body)
+        async def download_delete(self, task_id):
+            pass
+
+    relay = DelayedRelay()
+    settings = local_settings(tmp_path, upload_total_timeout_seconds=1,
+                              download_remote_total_timeout_seconds=2,
+                              download_remote_poll_interval_ms=2)
+    coordinator = DownloadCoordinator(relay, settings)
+    try:
+        async def run():
+            if streaming:
+                result = await coordinator.download_stream(R2_URL, [])
+                try:
+                    assert b"".join([chunk async for chunk in result.stream]) == body
+                finally:
+                    await result.cleanup()
+            else:
+                result = await coordinator.download(R2_URL, [])
+                try:
+                    assert result.body == body
+                finally:
+                    await result.cleanup()
+        await asyncio.wait_for(run(), 1)
+        assert relay.count >= 3
+    finally:
+        await coordinator.close()
+
+
+@pytest.mark.asyncio
+async def test_remote_download_uses_own_timeout(tmp_path):
+    class StalledRelay:
+        execution_timeout = 900
+        poll_interval = 10
+        deleted = False
+        async def download_create(self, request_id, url, headers):
+            return {"task_id": "stalled"}
+        async def download_manifest(self, task_id):
+            return {"status": "RECEIVING", "mode": None, "status_code": None}
+        async def download_delete(self, task_id):
+            self.deleted = True
+
+    relay = StalledRelay()
+    coordinator = DownloadCoordinator(relay, local_settings(
+        tmp_path, download_remote_total_timeout_seconds=1, download_remote_poll_interval_ms=5))
+    try:
+        with pytest.raises(download_module.DownloadRelayError, match="超时"):
+            await asyncio.wait_for(coordinator.download_stream(R2_URL, []), 2)
+        assert relay.deleted
+    finally:
+        await coordinator.close()

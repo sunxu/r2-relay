@@ -8,6 +8,8 @@ import tomllib
 
 _MIB = 1024 * 1024
 DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS = 75
+DEFAULT_REMOTE_DOWNLOAD_TOTAL_TIMEOUT_SECONDS = 900
+DEFAULT_REMOTE_DOWNLOAD_POLL_INTERVAL_MS = 200
 DEFAULT_CONFIG = Path(__file__).with_name("defaults.toml")
 LOCAL_CONFIG = Path.home() / ".config" / "r2-relay" / "config.toml"
 
@@ -32,6 +34,8 @@ class Settings:
     download_predownload_dir: Path = Path.home() / ".cache" / "r2-relay" / "predownload"
 
     upload_total_timeout_seconds: int = DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS
+    download_remote_total_timeout_seconds: int = DEFAULT_REMOTE_DOWNLOAD_TOTAL_TIMEOUT_SECONDS
+    download_remote_poll_interval_ms: int = DEFAULT_REMOTE_DOWNLOAD_POLL_INTERVAL_MS
 
     @property
     def max_part_mib(self) -> int:
@@ -113,6 +117,8 @@ def load_settings(config_path: Path | None = None) -> Settings:
     max_temp_mib = download["max_temp_mib"]
     temp_dir = download["temp_dir"]
     for name, value, minimum in (
+        ("download.remote.total_timeout_seconds", remote_download["total_timeout_seconds"], 1),
+        ("download.remote.poll_interval_ms", remote_download["poll_interval_ms"], 1),
         ("download.remote.max_concurrency", max_concurrency, 1),
         ("download.remote.global_max_concurrency", global_max_concurrency, 1),
         ("download.remote.small_response_memory_mib", small_memory_mib, 0),
@@ -137,6 +143,8 @@ def load_settings(config_path: Path | None = None) -> Settings:
         global_budget_bytes=global_buffer_mib * _MIB,
         source=source,
         upload_total_timeout_seconds=total_timeout_seconds,
+        download_remote_total_timeout_seconds=remote_download["total_timeout_seconds"],
+        download_remote_poll_interval_ms=remote_download["poll_interval_ms"],
         download_enabled=enabled,
         download_backend=backend,
         download_local_chunk_bytes=local_download["chunk_size_mib"] * _MIB,
