@@ -117,7 +117,7 @@ async def test_relay_stage_timing_is_sanitized(caplog, hit):
 
     assert result.status == 403
     logs = [r.getMessage() for r in caplog.records
-            if r.name == "r2relay.local.timing"]
+            if r.name == "r2relay.local.timing" and r.getMessage().startswith("relay_timing ")]
     assert len(logs) == 1
     line = logs[0]
     assert f"cache={'HIT' if hit else 'MISS'}" in line
@@ -170,6 +170,7 @@ async def test_relay_client_sets_httpx_protocol_flag(monkeypatch, value, expecte
     try:
         assert len(created) == 1
         assert created[0]["http2"] is expected
+        assert created[0]["timeout"] == 30.0
         assert created[0]["trust_env"] is False
         assert created[0]["follow_redirects"] is False
     finally:

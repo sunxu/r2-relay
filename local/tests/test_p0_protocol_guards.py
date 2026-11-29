@@ -68,7 +68,7 @@ async def test_only_data_upload_507_allows_direct_fallback():
             return httpx.Response(
                 200, json={"status": "MISS", "execution_id": "e", "transfer_id": "x"}
             )
-        return httpx.Response(507)
+        return httpx.Response(507, headers={"X-R2-Relay-Cache-Rejected": "e"})
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         relay = RelayClient("https://vps.invalid:8443", "test", client=http)
         with pytest.raises(RelayStorageUnavailable):
@@ -114,3 +114,31 @@ async def test_vps_rejects_invalid_target_port_as_400(tmp_path):
         )
     assert response.status_code == 400
     assert app.state.relay.executions == {}
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("malformed", [{"status": []}, {"status": "SUCCEEDED", "upstream_response": []},
+                                       {"status": "SUCCEEDED", "upstream_response": {
+                                           "status_code": 200, "headers": [["ETag", []]], "body_base64": ""}}])
+async def test_malformed_execution_never_falls_back(malformed):
+    def handler(request):
+        if request.url.path.endswith("/prepare"):
+            return httpx.Response(200, json={"status": "HIT", "execution_id": "e"})
+        return httpx.Response(200, json=malformed)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        relay = RelayClient("https://vps", "test", client=client)
+        with pytest.raises(RelayOutcomeUnknown):
+            await relay.upload(R2_URL, [], b"part")
+
+
+@pytest.mark.asyncio
+async def test_unmarked_data_507_never_authorizes_direct():
+    def handler(request):
+        if request.url.path.endswith("/prepare"):
+            return httpx.Response(200, json={"status": "MISS", "execution_id": "e", "transfer_id": "t"})
+        if "/data/" in request.url.path:
+            return httpx.Response(507)
+        return httpx.Response(200, json={"status": "QUEUED", "upload_phase": "AWAITING_DATA"})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        relay = RelayClient("https://vps", "test", client=client)
+        with pytest.raises(RelayOutcomeUnknown):
+            await relay.upload(R2_URL, [], b"part")

@@ -50,7 +50,8 @@ async def test_r2_response_over_eight_mib_fails_without_truncated_upstream(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_presigned_path_query_and_host_not_modified(tmp_path):
+async def test_presigned_path_query_and_host_not_modified(tmp_path, caplog):
+    caplog.set_level("INFO")
     full_url = (
         "https://acct.r2.cloudflarestorage.com/bucket/a%2Fb%20c.bin?"
         "uploadId=A%2FB%2BC&partNumber=10"
@@ -97,3 +98,6 @@ async def test_presigned_path_query_and_host_not_modified(tmp_path):
     assert seen[0].headers["Host"] == "acct.r2.cloudflarestorage.com"
     assert seen[0].headers["Content-Type"] == "application/octet-stream"
     assert seen[0].headers["Content-Length"] == str(len(body))
+
+    assert "deadbeef0123456789" not in caplog.text
+    assert "execution_id=" in caplog.text

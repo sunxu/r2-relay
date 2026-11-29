@@ -73,3 +73,7 @@ wait_timeout_seconds = 30
 - manifest 与幂等索引保存在进程内存。VPS 重启后旧 task_id 不恢复，启动时会清理下载目录中的孤儿数据。
 - 下载目录用 Linux 文件锁保证单 worker 独占；关停时先停止 writer、等待 reader 退出，再释放锁。
 - 生产启用前仍需先读取 VPS 磁盘容量，确定资源预算；不得凭空填入生产容量值。
+
+## 上传分片上限
+
+`R2_RELAY_MAX_PART_BYTES` 默认 `536870912`（512 MiB），与 Owner 确认的生产配置一致；既有环境文件的显式值优先，不自动覆盖。Mac 默认缓存分片上限仍为 128 MiB。

@@ -40,17 +40,21 @@ def flow(url=URL, body=b"hello", method="PUT", length=None):
     headers = http.Headers()
     if length is not None:
         headers["content-length"] = str(length)
-    return SimpleNamespace(
+    sample = SimpleNamespace(
         request=SimpleNamespace(
             method=method, pretty_url=url, raw_content=body, headers=headers,
             stream=False,
         ),
-        response=None,
+        response=None, killed=False,
     )
+    def kill():
+        sample.killed = True
+    sample.kill = kill
+    return sample
 
 
 @pytest.mark.asyncio
-async def test_r2_502_stays_r2_502_no_direct_fallback():
+async def test_r2_502_kills_flow_no_direct_fallback():
     relay = StubRelay(UpstreamResult(
         502, [("ETag", '"test"'), ("Content-Length", "100")], b"R2 failed"
     ))
@@ -60,9 +64,8 @@ async def test_r2_502_stays_r2_502_no_direct_fallback():
     await addon.request(f)
     assert len(relay.calls) == 1
     assert relay.calls[0][2] == b"hello"
-    assert f.response.status_code == 502
-    assert f.response.content == b"R2 failed"
-    assert f.response.headers["Content-Length"] == str(len(b"R2 failed"))
+    assert f.response is None
+    assert f.killed
 
 
 @pytest.mark.asyncio
@@ -147,8 +150,9 @@ async def test_local_backend_selects_direct_downloader_without_token(tmp_path, m
             self.closed = True
 
     class FakeClient:
-        def __init__(self, endpoint, token):
+        def __init__(self, endpoint, token, *, execution_timeout):
             self.endpoint, self.token = endpoint, token
+            self.execution_timeout = execution_timeout
 
         async def close(self):
             pass
@@ -228,3 +232,19 @@ async def test_startup_logs_only_selected_backend_and_safe_configuration(
         assert "X-Amz-Signature" not in out
     finally:
         await addon.done()
+
+
+@pytest.mark.asyncio
+async def test_build_addon_uses_configured_upload_budget(tmp_path, monkeypatch):
+    from r2relay_local import addon as addon_module
+    path = tmp_path / "config.toml"
+    path.write_text("[upload]\ntotal_timeout_seconds = 121\n")
+    monkeypatch.setenv("R2_RELAY_CONFIG", str(path))
+    monkeypatch.setenv("R2_RELAY_TOKEN", "test")
+    monkeypatch.setenv("R2_RELAY_VPS_URL", "https://vps.example")
+    obj = addon_module.build_addon()
+    try:
+        assert obj.relay.execution_timeout == 121
+        assert obj.relay.client.timeout.read == 30
+    finally:
+        await obj.done()

@@ -21,8 +21,11 @@ python -m r2relay_local
 
 - Content-Length 已知且不超过配置的单分片上限（默认 128 MiB），且全局缓冲预算（默认 1024 MiB）允许时，完整读取分片并计算 MD5。
 - 未知长度、超上限或超预算请求不进入缓存，改走普通流式 R2 直传。两个数值均由 `~/.config/r2-relay/config.toml` 管理，不再通过 `R2_RELAY_BUFFER_BUDGET` 环境变量设置。
-- VPS TCP 建连失败时直传；R2 真实业务 4xx/5xx 透传；上传任务已提交后通信断开时返回状态未知错误，避免立即竞争性直传。
-- VPS 磁盘明确以 HTTP 507 拒绝缓存写入（还未启动 R2 Worker）时，可安全回退直传。
+- Prepare 和分片传输各最多额外重试 2 次，状态查询连续最多额外重试 3 次；上传执行状态默认每 600 毫秒轮询（首查立即发起，重试退避独立）。同一 request_id 恢复，不确定 Prepare 仅 replay-only。
+- 仅在明确安全时直传：Prepare 全部确定建连失败，或重试耗尽且至少一次收到绑定 request_id 的明确容量拒绝 503、所有尝试均确认未准入/未发送；普通 503 或任何一次不确定结果不允许直传。
+- VPS 缓存写入失败且尚未启动 R2 Worker 时，匹配 execution_id 的 507 可直传；507 确认丢失时，查询到同执行 FAILED、upload_phase=FAILED、attempts=0、CacheStorageUnavailable 且无上游响应，也可直传。
+- VPS → R2 最终失败、不可恢复的未知结果或等待预算耗尽时，终止原请求流（HTTP/1.1 断开，HTTP/2 可重置流），不返回 HTTP 错误码；只有成功才转交真实 R2 状态、ETag、端到端头和正文。原调用方自行决定重试；已启动的 Worker 可能继续执行。
+- 上传业务及 VPS HTTPX PUT 日志不输出签名 URL、鉴权头或正文；保留执行 ID、底层异常类型、HTTP 状态、耗时和重试统计。外部访问日志不在此保证内。
 - 当前采用声明长度预算预留，真实高负载与恶意 HTTP 长度仍需外网/真实客户端验证。
 
 **仍未生产验收：** 实际 VPS 8443、真实 R2 签名/ETag 与 100 Mbps 链路测试。
@@ -61,6 +64,7 @@ schema_version = 1
 [upload]
 max_part_mib = 128
 global_buffer_mib = 1024
+total_timeout_seconds = 75
 
 # 下载默认关闭；启用前必须根据 Mac 内存和临时磁盘容量填写预算。
 [download]
@@ -86,7 +90,8 @@ enabled = false
 
 - `max_part_mib`：单个 UploadPart 进入缓存加速的最大请求体，默认 128 MiB。
 - `global_buffer_mib`：所有正在缓存的 UploadPart 共享的 Content-Length 预留预算，默认 1024 MiB。
-- 超过任一上传限制的请求仍由 mitmproxy 流式转发到原始 R2，不会被拒绝。
+- `total_timeout_seconds`：每个 UploadPart 的中继总时间预算，默认 75 秒，正整数；包含 Prepare、数据传输、所有重试及退避、VPS 排队与结果查询。修改后重启本地代理。HTTPX 默认操作超时仍为 30 秒；预算耗尽终止本地等待与请求流，不保证取消已启动的 VPS Worker。明确安全的直连回退不计入该中继预算。
+- 超过本地上传限制的请求由 mitmproxy 流式转发到原始 R2。VPS 接收分片默认上限 512 MiB（Owner 确认生产上限；`R2_RELAY_MAX_PART_BYTES=536870912`），与本地默认 128 MiB 兼容。若人为配置本地上限高于 VPS，VPS 413 仍安全终止，不自动直传。
 - `download.remote.max_concurrency = 16`：单文件同时取回的 Part 数上限。
 - `download.remote.global_max_concurrency = 32`：所有下载任务共享的 Part 传输上限；等待 VPS READY 的 Part 不占用传输名额。
 - `download.remote.small_response_memory_mib`：所有小响应共享的内存预算；启用下载时至少为 24 MiB，预算耗尽时排队。

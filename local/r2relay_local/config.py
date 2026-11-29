@@ -7,6 +7,7 @@ import os
 import tomllib
 
 _MIB = 1024 * 1024
+DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS = 75
 DEFAULT_CONFIG = Path(__file__).with_name("defaults.toml")
 LOCAL_CONFIG = Path.home() / ".config" / "r2-relay" / "config.toml"
 
@@ -29,6 +30,8 @@ class Settings:
     download_temp_dir: Path = Path.home() / ".cache" / "r2-relay" / "downloads"
     download_predownload_enabled: bool = False
     download_predownload_dir: Path = Path.home() / ".cache" / "r2-relay" / "predownload"
+
+    upload_total_timeout_seconds: int = DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS
 
     @property
     def max_part_mib(self) -> int:
@@ -72,6 +75,9 @@ def load_settings(config_path: Path | None = None) -> Settings:
     upload = data["upload"]
     max_part_mib = upload["max_part_mib"]
     global_buffer_mib = upload["global_buffer_mib"]
+    total_timeout_seconds = upload["total_timeout_seconds"]
+    if type(total_timeout_seconds) is not int or total_timeout_seconds < 1:
+        raise ValueError("upload.total_timeout_seconds must be a positive integer")
     if type(max_part_mib) is not int or max_part_mib < 1:
         raise ValueError("upload.max_part_mib must be a positive integer")
     if type(global_buffer_mib) is not int or global_buffer_mib < 1:
@@ -130,6 +136,7 @@ def load_settings(config_path: Path | None = None) -> Settings:
         max_part_bytes=max_part_mib * _MIB,
         global_budget_bytes=global_buffer_mib * _MIB,
         source=source,
+        upload_total_timeout_seconds=total_timeout_seconds,
         download_enabled=enabled,
         download_backend=backend,
         download_local_chunk_bytes=local_download["chunk_size_mib"] * _MIB,

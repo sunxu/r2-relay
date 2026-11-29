@@ -3,6 +3,8 @@ schema_version = 1
 [upload]
 max_part_mib = 128
 global_buffer_mib = 1024
+# Entire relay upload, including retries and polling, per UploadPart.
+total_timeout_seconds = 75
 
 # 下载默认关闭。启用前需根据 Mac 内存与临时磁盘容量明确设置预算。
 [download]

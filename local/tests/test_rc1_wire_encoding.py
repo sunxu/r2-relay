@@ -15,17 +15,17 @@ from test_addon import StubRelay, flow
 
 
 @pytest.mark.asyncio
-async def test_addon_does_not_double_encode_gzip_wire_body():
+async def test_addon_does_not_double_encode_successful_gzip_wire_body():
     original = b"<Error>SignatureDoesNotMatch</Error>"
     compressed = gzip.compress(original)
     addon = R2RelayAddon(StubRelay(UpstreamResult(
-        403, [("Content-Encoding", "gzip"), ("Content-Type", "application/xml")],
+        200, [("Content-Encoding", "gzip"), ("Content-Type", "application/xml")],
         compressed,
     )))
     sample = flow(body=b"hello", length=5)
     addon.requestheaders(sample)
     await addon.request(sample)
-    assert sample.response.status_code == 403
+    assert sample.response.status_code == 200
     assert sample.response.headers["Content-Encoding"] == "gzip"
     assert sample.response.raw_content == compressed
     assert sample.response.content == original

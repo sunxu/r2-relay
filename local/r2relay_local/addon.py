@@ -8,7 +8,7 @@ import os
 from mitmproxy import http
 
 from .config import Settings, load_settings
-from .relay import RelayClient, RelayUnavailable, RelayOutcomeUnknown, is_upload_part, is_r2_get
+from .relay import RelayClient, RelayUnavailable, is_upload_part, is_r2_get
 from .download import DownloadCoordinator
 from .local_range import LocalRangeDownloader
 from .disk_response import DiskResponseServer
@@ -44,6 +44,8 @@ class R2RelayAddon:
             self.settings.max_part_mib,
             self.settings.global_buffer_mib,
         )
+        LOG.info("upload config loaded total_timeout_seconds=%d",
+                 self.settings.upload_total_timeout_seconds)
         LOG.info(
             "download config loaded enabled=%s backend=%s max_temp_mib=%d temp_dir=%s "
             "predownload_enabled=%s",
@@ -148,46 +150,53 @@ class R2RelayAddon:
             # mitmproxy continues forwarding the original request to R2.
             return
         try:
-            result = await self.relay.upload(
-                req.pretty_url,
-                [(k, v) for k, v in req.headers.items(multi=True)],
-                body,
-            )
-        except RelayOutcomeUnknown as exc:
-            LOG.error("R2 outcome unknown; refusing a competing direct PUT: %s", exc)
-            self._release(flow)
+            try:
+                result = await self.relay.upload(
+                    req.pretty_url,
+                    [(k, v) for k, v in req.headers.items(multi=True)],
+                    body,
+                )
+            except RelayUnavailable as exc:
+                LOG.warning("VPS unavailable; forwarding original request directly to R2: %s",
+                            type(exc).__name__)
+                return
+            if not 200 <= result.status < 300:
+                LOG.warning("R2 upload failed; killing flow: http_status=%s", result.status)
+                flow.kill()
+                return
+            # Set response only for confirmed successful upstream HTTP result.
+            # mitmproxy owns framing, so drop hop-by-hop / stale length headers.
+            response_headers = [(k, v) for k, v in result.headers
+                                if k.lower() not in {"content-length", "transfer-encoding",
+                                                     "connection", "keep-alive", "proxy-connection",
+                                                     "te", "trailer", "upgrade"}]
+            # .make(content=...) applies Content-Encoding from headers. Preserve
+            # the exact wire bytes already received from R2 instead of encoding twice.
+            encodings = [(k, v) for k, v in response_headers
+                         if k.lower() == "content-encoding"]
+            plain_headers = [(k, v) for k, v in response_headers
+                             if k.lower() != "content-encoding"]
             flow.response = http.Response.make(
-                status_code=502,
-                content=b"R2 Relay: upload outcome unknown; retry through original client",
-                headers={"Content-Type": "text/plain"},
+                status_code=result.status,
+                content=result.body,
+                headers=[(k.encode("latin-1"), v.encode("latin-1"))
+                         for k, v in plain_headers],
             )
-            return
-        except RelayUnavailable as exc:
-            LOG.warning("VPS unavailable; forwarding original request directly to R2: %s", exc)
+            for name, value in encodings:
+                flow.response.headers.add(name, value)
+            flow.response.headers["Content-Length"] = str(len(result.body))
+
+        except asyncio.CancelledError:
+            if getattr(flow, "killable", True):
+                flow.kill()
+            raise
+        except Exception as exc:
+            LOG.error("R2 upload relay failed; refusing a competing direct PUT: error_type=%s",
+                      type(exc).__name__)
+            if getattr(flow, "killable", True):
+                flow.kill()
+        finally:
             self._release(flow)
-            return
-        self._release(flow)
-        # Set response only for confirmed real upstream HTTP result.
-        # mitmproxy owns framing, so drop hop-by-hop / stale length headers.
-        response_headers = [(k, v) for k, v in result.headers
-                            if k.lower() not in {"content-length", "transfer-encoding",
-                                                 "connection", "keep-alive", "proxy-connection",
-                                                 "te", "trailer", "upgrade"}]
-        # .make(content=...) applies Content-Encoding from headers. Preserve
-        # the exact wire bytes already received from R2 instead of encoding twice.
-        encodings = [(k, v) for k, v in response_headers
-                     if k.lower() == "content-encoding"]
-        plain_headers = [(k, v) for k, v in response_headers
-                         if k.lower() != "content-encoding"]
-        flow.response = http.Response.make(
-            status_code=result.status,
-            content=result.body,
-            headers=[(k.encode("latin-1"), v.encode("latin-1"))
-                     for k, v in plain_headers],
-        )
-        for name, value in encodings:
-            flow.response.headers.add(name, value)
-        flow.response.headers["Content-Length"] = str(len(result.body))
 
     def responseheaders(self, flow: http.HTTPFlow) -> None:
         if getattr(flow, "metadata", {}).get("r2relay_download"):
@@ -217,7 +226,8 @@ def build_addon() -> R2RelayAddon:
     if not token and (not settings.download_enabled or settings.download_backend != "local"):
         raise RuntimeError("R2_RELAY_TOKEN missing")
     return R2RelayAddon(
-        RelayClient(endpoint, token) if token else None, settings=settings,
+        RelayClient(endpoint, token, execution_timeout=settings.upload_total_timeout_seconds)
+        if token else None, settings=settings,
         upload_relay_enabled=bool(token),
     )
 

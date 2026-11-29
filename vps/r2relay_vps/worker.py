@@ -5,6 +5,7 @@ import asyncio
 import base64
 import logging
 import random
+import time
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,19 @@ import httpx
 RETRYABLE = {429, 500, 502, 503, 504}
 MAX_RESPONSE_BODY = 8 * 1024 * 1024
 LOG = logging.getLogger("r2relay.worker")
+
+
+class _UploadHttpxLogFilter(logging.Filter):
+    def filter(self, record):
+        # HTTPX INFO request logs otherwise include the entire signed R2 URL.
+        args = record.args
+        if (isinstance(args, tuple) and len(args) >= 2 and args[0] == "PUT"
+                and ".r2.cloudflarestorage.com" in str(args[1])):
+            return False
+        return True
+
+
+logging.getLogger("httpx").addFilter(_UploadHttpxLogFilter())
 HOP_HEADERS = {"connection", "proxy-connection", "keep-alive", "transfer-encoding",
                "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization"}
 
@@ -58,14 +72,18 @@ class R2Worker:
                                      trust_env=False) as client:
             for attempt in range(1, len(self.delays) + 2):
                 record["attempts"] = attempt
-                LOG.info("R2 PUT start attempt=%s md5=%s url=%s",
-                         attempt, record["request"]["md5"], spec["url"])
+                started_at = time.perf_counter()
+                execution_id = record.get("execution_id", "unknown")
+                http_status = None
+                LOG.info("R2 PUT start attempt=%s execution_id=%s md5=%s",
+                         attempt, execution_id, record["request"]["md5"])
                 try:
                     if not path.is_file():
                         raise FileNotFoundError("cached part has expired or disappeared")
                     async with client.stream(
                         "PUT", spec["url"], headers=headers, content=file_chunks(path)
                     ) as response:
+                        http_status = response.status_code
                         body = bytearray()
                         async for chunk in raw_response_chunks(response):
                             if len(body) + len(chunk) > MAX_RESPONSE_BODY:
@@ -84,9 +102,9 @@ class R2Worker:
                             "body_base64": base64.b64encode(body).decode("ascii"),
                             "body_truncated": False,
                         }
-                        LOG.info("R2 PUT result attempt=%s status=%s etag=%s url=%s",
-                                 attempt, response.status_code,
-                                 response.headers.get("etag", ""), spec["url"])
+                        LOG.info("R2 PUT result attempt=%s execution_id=%s http_status=%s elapsed_ms=%.1f",
+                                 attempt, execution_id, response.status_code,
+                                 (time.perf_counter() - started_at) * 1000)
                         if 200 <= response.status_code < 300:
                             record["status"] = "SUCCEEDED"
                             return
@@ -94,11 +112,12 @@ class R2Worker:
                             record["status"] = "FAILED"
                             return
                 except (httpx.TransportError, OSError) as exc:
-                    LOG.warning("R2 PUT exception attempt=%s url=%s error=%s",
-                                attempt, spec["url"], exc)
+                    LOG.warning("R2 PUT exception attempt=%s execution_id=%s error_type=%s http_status=%s elapsed_ms=%.1f",
+                                attempt, execution_id, type(exc).__name__, http_status if http_status is not None else "na",
+                                (time.perf_counter() - started_at) * 1000)
                     record["relay_error"] = {
                         "type": type(exc).__name__,
-                        "message": str(exc),
+                        "message": "R2 PUT transport or cache error",
                     }
                     # Do not invent an R2 response for transport errors.
                     record.pop("upstream_response", None)
