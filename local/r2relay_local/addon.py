@@ -44,6 +44,8 @@ class R2RelayAddon:
             self.settings.max_part_mib,
             self.settings.global_buffer_mib,
         )
+        LOG.info("upload config loaded total_timeout_seconds=%d",
+                 self.settings.upload_total_timeout_seconds)
         LOG.info(
             "download config loaded enabled=%s backend=%s max_temp_mib=%d temp_dir=%s "
             "predownload_enabled=%s",
@@ -217,7 +219,8 @@ def build_addon() -> R2RelayAddon:
     if not token and (not settings.download_enabled or settings.download_backend != "local"):
         raise RuntimeError("R2_RELAY_TOKEN missing")
     return R2RelayAddon(
-        RelayClient(endpoint, token) if token else None, settings=settings,
+        RelayClient(endpoint, token, execution_timeout=settings.upload_total_timeout_seconds)
+        if token else None, settings=settings,
         upload_relay_enabled=bool(token),
     )
 

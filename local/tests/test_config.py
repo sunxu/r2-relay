@@ -11,6 +11,7 @@ class UploadBufferConfigTests(unittest.TestCase):
             settings = load_settings(Path(tmp) / "missing.toml")
         self.assertEqual(settings.max_part_mib, 128)
         self.assertEqual(settings.global_buffer_mib, 1024)
+        self.assertEqual(settings.upload_total_timeout_seconds, 75)
         self.assertFalse(settings.download_enabled)
         self.assertEqual(settings.download_backend, "remote")
         self.assertEqual(settings.download_local_chunk_bytes, 2 * 1024 * 1024)
@@ -29,6 +30,7 @@ class UploadBufferConfigTests(unittest.TestCase):
                 "schema_version = 1\n[upload]\n"
                 "max_part_mib = 64\n"
                 "global_buffer_mib = 256\n"
+                "total_timeout_seconds = 120\n"
                 "[download]\n"
                 "enabled = true\n"
                 "max_temp_mib = 4096\n"
@@ -42,6 +44,7 @@ class UploadBufferConfigTests(unittest.TestCase):
             settings = load_settings(path)
         self.assertEqual(settings.max_part_mib, 64)
         self.assertEqual(settings.global_buffer_mib, 256)
+        self.assertEqual(settings.upload_total_timeout_seconds, 120)
         self.assertTrue(settings.download_enabled)
         self.assertEqual(settings.download_small_memory_bytes, 64 * 1024 * 1024)
         self.assertEqual(settings.download_max_temp_bytes, 4096 * 1024 * 1024)
@@ -149,6 +152,10 @@ class UploadBufferConfigTests(unittest.TestCase):
             "schema_version = 1\n[upload]\nglobal_buffer_mib = 0\n",
             "schema_version = 1\n[upload]\nmax_part_mib = 2048\nglobal_buffer_mib = 1024\n",
             "schema_version = 1\n[upload]\nunknown = 1\n",
+            "[upload]\ntotal_timeout_seconds = 0\n",
+            "[upload]\ntotal_timeout_seconds = -1\n",
+            "[upload]\ntotal_timeout_seconds = 1.5\n",
+            "[upload]\ntotal_timeout_seconds = true\n",
             "schema_version = 2\n",
             "schema_version = 1\n[download]\nenabled = true\nmax_temp_mib = 128\n[download.remote]\nsmall_response_memory_mib = 8\n",
             "schema_version = 1\n[download]\nenabled = true\nmax_temp_mib = 16\n[download.remote]\nsmall_response_memory_mib = 24\n",

@@ -109,3 +109,23 @@ async def test_duplicate_prepare_and_data_start_only_one_worker(tmp_path):
         assert result["status"] == "SUCCEEDED"
     assert calls == [BODY]
     assert len(app.state.relay.executions) == 1
+
+
+@pytest.mark.asyncio
+async def test_total_budget_applies_across_prepare_and_data():
+    paths = []
+    async def handler(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/prepare"):
+            await asyncio.sleep(0.02)
+            return httpx.Response(200, json={"status": "MISS", "execution_id": "e",
+                                            "transfer_id": "t"})
+        await asyncio.sleep(10)
+        return httpx.Response(200)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        default = RelayClient("https://vps", "test", client=client)
+        assert default.execution_timeout == 75
+        relay = RelayClient("https://vps", "test", client=client, execution_timeout=0.15)
+        with pytest.raises(RelayOutcomeUnknown):
+            await asyncio.wait_for(relay.upload(URL, [], BODY), timeout=2)
+    assert paths == ["/v1/parts/prepare", "/v1/parts/data/t"]

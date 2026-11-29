@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
+from .config import DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS
+
 HOP_HEADERS = frozenset({
     "connection", "keep-alive", "proxy-connection", "transfer-encoding",
     "te", "trailer", "upgrade", "proxy-authenticate", "proxy-authorization",
@@ -96,7 +98,7 @@ class RelayClient:
         self, endpoint: str, token: str, *,
         client: httpx.AsyncClient | None = None,
         request_timeout: float = 30.0,
-        execution_timeout: float = 180.0,
+        execution_timeout: float = DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS,
         poll_interval: float = 0.2,
     ):
         if not endpoint.startswith("https://") and client is None:
@@ -465,7 +467,7 @@ class RelayClient:
                 raise RelayOutcomeUnknown("VPS execution ended without R2 response")
             if current not in ("QUEUED", "RUNNING", "RETRY_WAIT"):
                 raise RelayOutcomeUnknown(f"VPS invalid execution status {current!r}")
-            await asyncio.sleep(self.poll_interval)
+            await asyncio.sleep(min(self.poll_interval, max(0, deadline - loop.time())))
         LOG.warning("upload_execution_timeout execution_id=%s error_type=TimeoutError http_status=na elapsed_ms=%.1f",
                     execution_id, (time.perf_counter() - started_at) * 1000)
         raise RelayOutcomeUnknown("VPS execution timeout; R2 result is unknown")

@@ -150,8 +150,9 @@ async def test_local_backend_selects_direct_downloader_without_token(tmp_path, m
             self.closed = True
 
     class FakeClient:
-        def __init__(self, endpoint, token):
+        def __init__(self, endpoint, token, *, execution_timeout):
             self.endpoint, self.token = endpoint, token
+            self.execution_timeout = execution_timeout
 
         async def close(self):
             pass
@@ -231,3 +232,19 @@ async def test_startup_logs_only_selected_backend_and_safe_configuration(
         assert "X-Amz-Signature" not in out
     finally:
         await addon.done()
+
+
+@pytest.mark.asyncio
+async def test_build_addon_uses_configured_upload_budget(tmp_path, monkeypatch):
+    from r2relay_local import addon as addon_module
+    path = tmp_path / "config.toml"
+    path.write_text("[upload]\ntotal_timeout_seconds = 121\n")
+    monkeypatch.setenv("R2_RELAY_CONFIG", str(path))
+    monkeypatch.setenv("R2_RELAY_TOKEN", "test")
+    monkeypatch.setenv("R2_RELAY_VPS_URL", "https://vps.example")
+    obj = addon_module.build_addon()
+    try:
+        assert obj.relay.execution_timeout == 121
+        assert obj.relay.client.timeout.read == 30
+    finally:
+        await obj.done()

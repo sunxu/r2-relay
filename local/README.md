@@ -61,6 +61,7 @@ schema_version = 1
 [upload]
 max_part_mib = 128
 global_buffer_mib = 1024
+total_timeout_seconds = 75
 
 # 下载默认关闭；启用前必须根据 Mac 内存和临时磁盘容量填写预算。
 [download]
@@ -86,6 +87,7 @@ enabled = false
 
 - `max_part_mib`：单个 UploadPart 进入缓存加速的最大请求体，默认 128 MiB。
 - `global_buffer_mib`：所有正在缓存的 UploadPart 共享的 Content-Length 预留预算，默认 1024 MiB。
+- `total_timeout_seconds`：每个 UploadPart 的中继总时间预算，默认 75 秒，正整数；包含 Prepare、数据传输、所有重试及退避、VPS 排队与结果查询。修改后重启本地代理。HTTPX 默认操作超时仍为 30 秒；预算耗尽终止本地等待与请求流，不保证取消已启动的 VPS Worker。明确安全的直连回退不计入该中继预算。
 - 超过任一上传限制的请求仍由 mitmproxy 流式转发到原始 R2，不会被拒绝。
 - `download.remote.max_concurrency = 16`：单文件同时取回的 Part 数上限。
 - `download.remote.global_max_concurrency = 32`：所有下载任务共享的 Part 传输上限；等待 VPS READY 的 Part 不占用传输名额。
