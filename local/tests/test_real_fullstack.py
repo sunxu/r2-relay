@@ -119,6 +119,8 @@ async def test_real_connect_to_real_https_vps_and_mock_r2(tmp_path):
                         assert result.status == 200
                         assert result.headers["ETag"] == f'"{expected}"'
                         assert await result.read() == b""
+                # Isolate relay behaviour from aiohttp's own idempotent PUT retry.
+                client._retry_connection = False
                 failed_url = ("https://acct.r2.cloudflarestorage.com/bucket/part.bin?"
                               "uploadId=forbidden&partNumber=10")
                 with pytest.raises(aiohttp.ClientConnectionError):

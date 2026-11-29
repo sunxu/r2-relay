@@ -77,3 +77,14 @@
 这些 T34–T37 是 **设计验收目标**，不等于已写测试代码或已投入生产。后续代码实现与部署必须走独立 PR、CI、Owner 授权和真实 R2/IOTA 验收。
 
 详细测试矩阵见 [R2_DOWNLOAD_RELAY_V1_CN.md](R2_DOWNLOAD_RELAY_V1_CN.md)。VPS API 与 TOML 配置的 Stage 1 说明见 [R2_DOWNLOAD_VPS_CORE_CN.md](../R2_DOWNLOAD_VPS_CORE_CN.md)。Gate 0 的 1 GiB PoC 已通过；该结果不代表下载业务实现或真实 R2 验收通过。
+
+
+## 2026-11-29 上传可靠性修订验收（Issue #90）
+
+以下覆盖新版本的 T04/T10/T11/T12/T13/T18；旧验收证据仅代表旧行为。
+
+- T04：正常 MISS 只发送一次正文；中断后仅在原执行明确等待正文时重传；并发重复 Prepare/数据请求不新增 Worker。
+- T10/T13：确认丢失后恢复真实响应；耗尽、不可恢复、R2 非 2xx 均终止流，不返回 HTTP 错误码，不竞争性直传；真实 mitmdump/aiohttp 测试隔离调用方自身的自动 PUT 重试。
+- T11：成功状态/ETag/端到端头和原始正文保持不变；失败状态保留在内部日志而非 HTTP 响应。
+- T12/T18：仅明确安全时允许直传；状态查询重试；VPS 重启/丢失执行时不重建未知执行；新增错误日志不泄露签名 URL/Token。
+- 当前为 PR 验收目标，CI/真实生产结果另行记录，不提前声明 PASS_REAL。

@@ -149,6 +149,8 @@ async def test_caddy_https_to_real_vps_to_real_mock_r2(tmp_path):
                        + urlencode({"uploadId": upload_id, "partNumber": "7",
                                     "X-Test-Witness": witness}))
                 if expected_status is None:
+                    # Test exactly one caller flow, not aiohttp's automatic PUT replay.
+                    client._retry_connection = False
                     with pytest.raises(aiohttp.ClientConnectionError):
                         async with client.put(url, data=content, ssl=trust,
                                               proxy=f"http://127.0.0.1:{proxy_port}") as response:
