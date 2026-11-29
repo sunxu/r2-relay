@@ -129,3 +129,90 @@ async def test_total_budget_applies_across_prepare_and_data():
         with pytest.raises(RelayOutcomeUnknown):
             await asyncio.wait_for(relay.upload(URL, [], BODY), timeout=2)
     assert paths == ["/v1/parts/prepare", "/v1/parts/data/t"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_ack_recovery_needs_no_second_query():
+    polls = []
+    def handler(request):
+        if request.url.path.endswith("/prepare"):
+            return httpx.Response(200, json={"status": "MISS", "execution_id": "e", "transfer_id": "t"})
+        if "/data/" in request.url.path:
+            raise httpx.ReadError("ack lost")
+        polls.append(request.url.path)
+        assert len(polls) == 1
+        return httpx.Response(200, json={"status": "SUCCEEDED", "upload_phase": "STAGED",
+            "attempts": 1, "upstream_response": {"status_code": 200,
+                "headers": [["ETag", '"actual"']], "body_base64": ""}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        result = await RelayClient("https://vps", "test", client=client).upload(URL, [], BODY)
+    assert result.headers == [("ETag", '"actual"')]
+    assert len(polls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["connect", "pool", "capacity", "ambiguous"])
+async def test_prepare_admission_retry(tmp_path, fault):
+    calls = []
+    app = create_app(CacheStore(tmp_path), token="test",
+                     r2_transport=httpx.MockTransport(lambda r: calls.append(r.content) or httpx.Response(200)))
+    state = app.state.relay
+    transport = httpx.ASGITransport(app=app)
+    prepares = []
+    async def handler(request):
+        if request.url.path.endswith("/prepare"):
+            prepares.append(request.url.params.get("replay_only"))
+            if len(prepares) == 1:
+                if fault == "connect":
+                    raise httpx.ConnectError("not connected")
+                if fault == "pool":
+                    raise httpx.PoolTimeout("not sent")
+                if fault == "ambiguous":
+                    raise httpx.ReadError("possibly delivered")
+                original = state.max_executions
+                state.max_executions = 0
+                try:
+                    return await transport.handle_async_request(request)
+                finally:
+                    state.max_executions = original
+        return await transport.handle_async_request(request)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        relay = RelayClient("https://vps", "test", client=client, poll_interval=0.01)
+        relay.upload_retry_delays = (0, 0, 0)
+        if fault == "ambiguous":
+            with pytest.raises(RelayOutcomeUnknown):
+                await relay.upload(URL, [], BODY)
+            assert prepares == [None, "true"]
+            assert not state.executions
+            assert not calls
+        else:
+            assert (await relay.upload(URL, [], BODY)).status == 200
+            assert prepares == [None, None]
+            assert len(state.executions) == 1
+            assert calls == [BODY]
+
+
+@pytest.mark.asyncio
+async def test_expired_receiver_releases_temp_and_transfer(tmp_path):
+    app = create_app(CacheStore(tmp_path), token="test")
+    state = app.state.relay
+    state.execution_ttl = 0.2
+    digest = hashlib.md5(BODY).hexdigest()
+    payload = {"schema_version": 2, "request_id": "receiver", "md5": digest, "size": len(BODY),
+               "r2_request": {"method": "PUT", "url": URL}}
+    headers = {"Authorization": "Bearer test"}
+    async def stalled():
+        yield BODY[:3]
+        await asyncio.sleep(10)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://vps") as client:
+        prep = (await client.post("/v1/parts/prepare", json=payload, headers=headers)).json()
+        response = await asyncio.wait_for(client.put("/v1/parts/data/" + prep["transfer_id"],
+            content=stalled(), headers={**headers, "X-Content-MD5-Hex": digest}), 2)
+        assert response.status_code == 408
+        record = state.executions[prep["execution_id"]]
+        assert record["status"] == "FAILED"
+    assert not state.receiving
+    assert not state.transfers
+    assert not state.tasks
+    assert not list(tmp_path.rglob("*.tmp"))
+    assert not list(tmp_path.rglob("*.part"))

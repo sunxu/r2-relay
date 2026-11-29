@@ -134,6 +134,7 @@ class RelayClient:
                     # Only the data endpoint promises no R2 worker started.
                     exc = RelayStorageUnavailable("VPS rejected cache write before R2")
                     exc.http_status = 507
+                    exc.cache_rejected_execution = result.headers.get("X-R2-Relay-Cache-Rejected")
                     raise exc
                 exc = RelayOutcomeUnknown("unexpected VPS HTTP 507 outside cache staging")
                 exc.http_status = 507
@@ -439,10 +440,15 @@ class RelayClient:
                                       content=body)
                         data_upload_ms = (time.perf_counter() - data_started_at) * 1000
                         recovered = None
+                        recovery_used = recovery_used or attempt > 0
                         break
-                    except RelayStorageUnavailable:
-                        raise
                     except (RelayUnavailable, RelayOutcomeUnknown) as exc:
+                        if (isinstance(exc, RelayStorageUnavailable)
+                                and exc.cache_rejected_execution == execution_id):
+                            raise
+                        if isinstance(exc, RelayStorageUnavailable):
+                            # An unmarked 507 from a proxy is not proof of a safe fallback.
+                            exc = RelayOutcomeUnknown("unverified VPS cache refusal")
                         # Reconcile even after the last attempt; only re-send if the
                         # server explicitly confirms the same execution awaits bytes.
                         try:
@@ -562,7 +568,12 @@ class RelayClient:
             while root.__cause__ is not None:
                 root = root.__cause__
             error_type = type(root).__name__
-            final_status = getattr(exc, "http_status", None)
+            cause = exc
+            while cause is not None:
+                if getattr(cause, "http_status", None) is not None:
+                    final_status = cause.http_status
+                    break
+                cause = cause.__cause__
             if isinstance(exc, RelayOutcomeUnknown):
                 raise
             raise RelayOutcomeUnknown("unexpected upload relay error") from exc

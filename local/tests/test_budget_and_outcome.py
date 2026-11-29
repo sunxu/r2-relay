@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -56,3 +57,19 @@ async def test_reserved_memory_released_after_real_r2_result():
     await addon.request(sample)
     assert addon.reserved_bytes == 0
     assert sample.response.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TypeError("invalid protocol"), asyncio.CancelledError()])
+async def test_unexpected_failure_and_cancel_release_and_kill(error):
+    addon = R2RelayAddon(StubRelay(error=error))
+    sample = flow(body=b"abc", length=3)
+    addon.requestheaders(sample)
+    if isinstance(error, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await addon.request(sample)
+    else:
+        await addon.request(sample)
+    assert sample.response is None
+    assert sample.killed
+    assert addon.reserved_bytes == 0

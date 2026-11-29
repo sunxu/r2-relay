@@ -306,7 +306,8 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                 return {"status": "STAGED", "md5": p.md5, "size": p.size,
                         "execution_id": execution_id}
             if record["upload_phase"] == "FAILED":
-                raise HTTPException(status_code=507, detail="VPS cache unavailable")
+                raise HTTPException(status_code=507, detail="VPS cache unavailable",
+                                    headers={"X-R2-Relay-Cache-Rejected": execution_id})
             if transfer_id in state.receiving:
                 raise HTTPException(status_code=409, detail="transfer already receiving")
             state.receiving.add(transfer_id)
@@ -322,6 +323,12 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
             else:
                 entry = await state.store.put(p.md5, request.stream(), p.size)
         except TimeoutError as exc:
+            if retry_protocol:
+                record["status"] = "FAILED"
+                record["upload_phase"] = "FAILED"
+                record["finished_at"] = time.time()
+                record["relay_error"] = {"type": "TransferExpired", "message": "transfer receive timeout"}
+                state.transfers.pop(transfer_id, None)
             LOG.warning("upload_receive_timeout execution_id=%s error_type=%s http_status=408 elapsed_ms=%.1f",
                         execution_id, type(exc).__name__, (time.perf_counter() - received_at) * 1000)
             raise HTTPException(status_code=408, detail="transfer receive timeout") from exc
@@ -345,7 +352,8 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                 record["relay_error"] = {
                     "type": "CacheStorageUnavailable", "message": "VPS cache unavailable"
                 }
-            raise HTTPException(status_code=507, detail="VPS cache unavailable") from exc
+            raise HTTPException(status_code=507, detail="VPS cache unavailable",
+                                headers={"X-R2-Relay-Cache-Rejected": execution_id}) from exc
         finally:
             if retry_protocol:
                 state.receiving.discard(transfer_id)
