@@ -122,16 +122,38 @@ class State:
                 else:
                     self.metrics["r2_failed"] += 1
 
+    def fail_before_worker(self, execution_id: str, reason: str, *, error_type: str | None = None):
+        """Terminalize an execution known not to have scheduled a worker.
+
+        This is deliberately not a cache-rejection proof for direct fallback.
+        """
+        record = self.executions[execution_id]
+        record["status"] = "FAILED"
+        if record["request"].get("schema_version") == 2:
+            record["upload_phase"] = "FAILED"
+        record["relay_error"] = {"type": reason, "message": "execution could not start"}
+        record["finished_at"] = time.time()
+        LOG.warning("upload_start_failed execution_id=%s error_type=%s reason=%s",
+                    execution_id, error_type or reason, reason)
+
     def start(self, execution_id: str):
         record = self.executions[execution_id]
         record["execution_id"] = execution_id
-        entry = self.store.get(record["request"]["md5"])
-        if entry is None:
-            record["status"] = "FAILED"
-            record["relay_error"] = {"type": "CacheUnavailable", "message": "part expired or missing"}
-            record["finished_at"] = time.time()
+        try:
+            entry = self.store.get(record["request"]["md5"])
+            if entry is None:
+                self.fail_before_worker(execution_id, "CacheUnavailable")
+                return
+            coroutine = self.run(record, entry.path)
+            try:
+                task = asyncio.create_task(coroutine)
+            except Exception:
+                coroutine.close()
+                raise
+        except Exception as exc:
+            self.fail_before_worker(execution_id, "WorkerStartFailed",
+                                    error_type=type(exc).__name__)
             return
-        task = asyncio.create_task(self.run(record, entry.path))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
@@ -252,6 +274,8 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                 if previous.get("schema_version") == 2 and previous["request_id"] == p.request_id:
                     if previous != p.model_dump():
                         raise HTTPException(status_code=409, detail="request_id conflict")
+                    if "prepare_reply" not in record:
+                        raise HTTPException(status_code=409, detail="original prepare failed")
                     return record["prepare_reply"]
             if replay_only:
                 raise HTTPException(status_code=409, detail="original execution unavailable")
@@ -267,7 +291,13 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
         state.executions[execution_id] = {
             "status": "QUEUED", "attempts": 0, "request": p.model_dump(), "created_at": time.time()
         }
-        if state.store.get(p.md5) is not None:
+        try:
+            cached = state.store.get(p.md5)
+        except Exception as exc:
+            state.fail_before_worker(execution_id, "PrepareCacheLookupFailed",
+                                     error_type=type(exc).__name__)
+            raise HTTPException(status_code=500, detail="prepare cache lookup failed") from exc
+        if cached is not None:
             state.metrics["prepare_hit"] += 1
             LOG.info("prepare HIT md5=%s size=%s execution=%s",
                      p.md5, p.size, execution_id)
@@ -306,13 +336,18 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                 return {"status": "STAGED", "md5": p.md5, "size": p.size,
                         "execution_id": execution_id}
             if record["upload_phase"] == "FAILED":
-                raise HTTPException(status_code=507, detail="VPS cache unavailable",
-                                    headers={"X-R2-Relay-Cache-Rejected": execution_id})
+                if (record["status"] == "FAILED" and record.get("attempts") == 0
+                        and record.get("relay_error", {}).get("type") == "CacheStorageUnavailable"
+                        and record.get("upstream_response") is None):
+                    raise HTTPException(status_code=507, detail="VPS cache unavailable",
+                                        headers={"X-R2-Relay-Cache-Rejected": execution_id})
+                raise HTTPException(status_code=409, detail="execution failed before worker")
             if transfer_id in state.receiving:
                 raise HTTPException(status_code=409, detail="transfer already receiving")
             state.receiving.add(transfer_id)
             record["upload_phase"] = "RECEIVING"
         received_at = time.perf_counter()
+        staged = False
         try:
             if retry_protocol:
                 remaining = state.execution_ttl - (time.time() - _created)
@@ -322,6 +357,7 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                     entry = await state.store.put(p.md5, request.stream(), p.size)
             else:
                 entry = await state.store.put(p.md5, request.stream(), p.size)
+            staged = True
         except TimeoutError as exc:
             if retry_protocol:
                 record["status"] = "FAILED"
@@ -361,6 +397,9 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                     record["upload_phase"] = "AWAITING_DATA"
             else:
                 state.transfers.pop(transfer_id, None)
+                # Legacy v1 consumes the transfer on failure; it cannot replay.
+                if not staged and record is not None and record["status"] == "QUEUED":
+                    state.fail_before_worker(execution_id, "LegacyTransferFailed")
         # No await between staging and starting: only one worker per execution.
         if retry_protocol:
             record["upload_phase"] = "STAGED"
