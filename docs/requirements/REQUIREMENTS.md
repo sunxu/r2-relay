@@ -67,4 +67,4 @@
 
 - RLY-006/029/033/039：上传预算和轮询仅用于 PUT；Mac Remote 下载使用独立 TOML `download.remote.total_timeout_seconds`（默认 900 秒）和 `download.remote.poll_interval_ms`（默认 200 毫秒），正整数，旧配置继承；GET 不再读取上传执行预算或轮询间隔。保持既有下载协议、单次 HTTP 超时及 Local 后端不变。
 
-- 2026-11-30 Owner 授权 RLY-006/015：Mac RelayClient → VPS 固定 HTTP/1.1；DATA 单次预算按 8 Mbps（十进制）计算、下限 10 秒，受上传剩余预算限制；独立 DATA socket 超时/取消时尝试 abortive close，保留原安全恢复。原调用方、Local Range 直连、VPS/Caddy、VPS→R2 与下载预算不变。Remote GET 验收改为实际 HTTP/1.1，历史验收证据不改写。
+- 2026-11-30 Owner 授权 RLY-006/015：Mac RelayClient → VPS 固定 HTTP/1.1；DATA 单次预算按 8 Mbps（十进制）计算、下限 10 秒，受上传剩余预算限制；独立 DATA socket 超时/取消时尝试 abortive close，保留原安全恢复。原调用方、Local Range / Predownload 直连、VPS/Caddy、VPS→R2 与下载预算不变。Remote GET 验收改为实际 HTTP/1.1，历史验收证据不改写。

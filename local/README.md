@@ -33,7 +33,7 @@ python -m r2relay_local
 
 ## Mac → VPS HTTP/1.1 与 DATA 异常处理
 
-RelayClient → VPS:8443 固定 HTTP/1.1，不再读取 `R2_RELAY_HTTP2`。原调用方 → 18585、VPS → R2 及 Local Range 直连 R2 的协议行为不变；旧环境变量仅对 Local Range 直连客户端继续生效。
+RelayClient → VPS:8443 固定 HTTP/1.1，不再读取 `R2_RELAY_HTTP2`。原调用方 → 18585、VPS → R2 及 Local Range / Predownload 直连 R2 的协议行为不变；旧环境变量仅对这两个直连客户端继续生效。
 
 DATA PUT 使用独立有界连接池，每次请求使用独立连接；Prepare、Query 和 Remote 下载保持原连接池。DATA 单次总预算为 `max(10, size_bytes * 8 / 8_000_000)` 秒，取上传剩余总预算与该值的较小值，包含建连、发送和确认，HTTPX 单次操作超时仍为 30 秒。DATA 超时或协程取消时，在 httpcore 正常关闭前尝试设置 SO_LINGER=0 并 abort 底层 asyncio transport。日志 `upload_data_abortive_close outcome=requested` 仅表示已请求强制关闭；不保证对端收到 RST。不兼容时保留普通取消路径并记录 `outcome=unavailable`。注入的自定义 HTTPX Client 不启用 socket 控制；原执行查询、AWAITING_DATA 后重传和禁止竞争性 R2 PUT 的规则不变。独立 DATA 连接会增加 TLS 握手开销。
 

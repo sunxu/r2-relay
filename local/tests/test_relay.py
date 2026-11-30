@@ -216,3 +216,25 @@ async def test_download_delete_records_negotiated_http_version():
         relay = RelayClient("https://vps.example:8443", "secret", client=http)
         await relay.download_delete("task-id")
         assert relay.download_http_versions == ["HTTP/1.1"]
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, True), ("0", False), ("1", True)])
+def test_direct_download_backends_preserve_legacy_protocol(monkeypatch, value, expected):
+    from r2relay_local.config import direct_http2_enabled
+    from r2relay_local import local_range, predownload
+
+    if value is None:
+        monkeypatch.delenv("R2_RELAY_HTTP2", raising=False)
+    else:
+        monkeypatch.setenv("R2_RELAY_HTTP2", value)
+    assert local_range.direct_http2_enabled is direct_http2_enabled
+    assert predownload.direct_http2_enabled is direct_http2_enabled
+    assert direct_http2_enabled() is expected
+
+
+def test_direct_download_protocol_invalid_value(monkeypatch):
+    from r2relay_local.config import direct_http2_enabled
+
+    monkeypatch.setenv("R2_RELAY_HTTP2", "invalid")
+    with pytest.raises(ValueError, match="R2_RELAY_HTTP2"):
+        direct_http2_enabled()
