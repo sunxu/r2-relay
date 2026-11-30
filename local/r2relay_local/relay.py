@@ -28,12 +28,9 @@ EXECUTION_TERMINAL = frozenset({"SUCCEEDED", "FAILED"})
 LOG = logging.getLogger("r2relay.local.timing")
 
 
-def http2_enabled() -> bool:
-    """Read the opt-in protocol override; preserve HTTP/2 as the default."""
-    value = os.environ.get("R2_RELAY_HTTP2", "1")
-    if value not in ("0", "1"):
-        raise ValueError("R2_RELAY_HTTP2 must be 0 (HTTP/1.1) or 1 (HTTP/2)")
-    return value == "1"
+def data_attempt_timeout(size_bytes: int) -> float:
+    """8 Mbps decimal line rate, minimum 10 seconds, including DATA ACK."""
+    return max(10.0, size_bytes * 8 / 8_000_000)
 
 
 def is_r2_get(method: str, url: str) -> bool:
@@ -161,19 +158,16 @@ class RelayClient:
         self._owns_client = client is None
         self._data_client = None
         if client is None:
-            http2 = http2_enabled()
-            options = dict(timeout=request_timeout, trust_env=False,
+            options = dict(http2=False, timeout=request_timeout, trust_env=False,
                            verify=os.environ.get("R2_RELAY_VPS_CA_FILE") or True,
                            follow_redirects=False)
-            self.client = httpx.AsyncClient(http2=http2, **options)
-            if not http2:
-                # No reuse or multiplexing: the trace owns exactly one DATA
-                # socket. Keep a bounded pool, separate from control/download.
-                self._data_client = httpx.AsyncClient(
-                    http2=False, limits=httpx.Limits(max_connections=100,
-                                                     max_keepalive_connections=0),
-                    **options,
-                )
+            self.client = httpx.AsyncClient(**options)
+            # No reuse or multiplexing: the trace owns exactly one DATA
+            # socket. Keep a bounded pool, separate from control/download.
+            self._data_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=100, max_keepalive_connections=0),
+                **options,
+            )
         else:
             self.client = client
         self.request_timeout = request_timeout
@@ -409,13 +403,17 @@ class RelayClient:
             start = time.perf_counter()
             try:
                 remaining = deadline - loop.time()
+                budget = min(remaining, data_attempt_timeout(len(body))) if stage == "data" else remaining
                 try:
-                    if remaining <= 0:
+                    if budget <= 0:
                         raise TimeoutError()
                     return await asyncio.wait_for(self._request(method, path, **kwargs),
-                                                  timeout=remaining)
+                                                  timeout=budget)
                 except TimeoutError as exc:
-                    raise RelayOutcomeUnknown("upload request budget exhausted") from exc
+                    raise RelayOutcomeUnknown(
+                        "DATA attempt budget exhausted" if stage == "data" and budget < remaining
+                        else "upload request budget exhausted"
+                    ) from exc
             except (RelayUnavailable, RelayOutcomeUnknown) as exc:
                 LOG.warning(
                     "upload_request_failed stage=%s request_id=%s execution_id=%s "

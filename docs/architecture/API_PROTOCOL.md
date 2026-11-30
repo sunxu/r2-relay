@@ -1,6 +1,6 @@
 # 本地代理 ↔ VPS API v1（设计草案）
 
-所有接口通过 HTTPS `:8443`，使用 Bearer Token。请求与响应 JSON UTF-8；正文传输采用原始 application/octet-stream。建议 HTTP/2 长连接复用。接口字段和错误码应在实现联调测试后冻结。
+所有接口通过 HTTPS `:8443`，使用 Bearer Token。请求与响应 JSON UTF-8；正文传输采用原始 application/octet-stream。Mac RelayClient 固定 HTTP/1.1；控制请求和 Remote 下载复用连接，DATA 独立连接。接口字段和错误码应在实现联调测试后冻结。
 
 ## POST /v1/parts/prepare
 请求示例：

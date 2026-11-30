@@ -12,7 +12,7 @@ from r2relay_local.relay import (
     RelayClient,
     RelayUnavailable,
     is_upload_part,
-    http2_enabled,
+    data_attempt_timeout,
 )
 
 URL = "https://abc.r2.cloudflarestorage.com/b/k?uploadId=abc&partNumber=1"
@@ -136,27 +136,18 @@ async def test_relay_stage_timing_is_sanitized(caplog, hit):
         assert sensitive not in line
 
 
-@pytest.mark.parametrize(("value", "expected"), [
-    (None, True), ("1", True), ("0", False),
+@pytest.mark.parametrize(("size_bytes", "expected"), [
+    (0, 10.0), (1_000_000, 10.0), (10_000_000, 10.0),
+    (10_434_835, 10.434835), (20 * 1024**2, 20.97152),
+    (128 * 1024**2, 134.217728),
 ])
-def test_http2_env_selection(monkeypatch, value, expected):
-    if value is None:
-        monkeypatch.delenv("R2_RELAY_HTTP2", raising=False)
-    else:
-        monkeypatch.setenv("R2_RELAY_HTTP2", value)
-    assert http2_enabled() is expected
-
-
-@pytest.mark.parametrize("value", ["", "2", "true", "false", "yes", " 0"])
-def test_http2_env_invalid_fails_closed(monkeypatch, value):
-    monkeypatch.setenv("R2_RELAY_HTTP2", value)
-    with pytest.raises(ValueError, match="R2_RELAY_HTTP2"):
-        http2_enabled()
+def test_data_attempt_budget_at_8_mbps(size_bytes, expected):
+    assert data_attempt_timeout(size_bytes) == pytest.approx(expected)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("value", "expected"), [("0", False), ("1", True)])
-async def test_relay_client_sets_httpx_protocol_flag(monkeypatch, value, expected):
+@pytest.mark.parametrize("legacy_value", [None, "0", "1", "invalid"])
+async def test_relay_client_always_uses_http1(monkeypatch, legacy_value):
     actual_client = httpx.AsyncClient
     created = []
 
@@ -164,25 +155,24 @@ async def test_relay_client_sets_httpx_protocol_flag(monkeypatch, value, expecte
         created.append(kwargs)
         return actual_client(**kwargs)
 
-    monkeypatch.setenv("R2_RELAY_HTTP2", value)
+    if legacy_value is None:
+        monkeypatch.delenv("R2_RELAY_HTTP2", raising=False)
+    else:
+        monkeypatch.setenv("R2_RELAY_HTTP2", legacy_value)
     monkeypatch.setattr(relay_module.httpx, "AsyncClient", construct_client)
     relay = RelayClient("https://vps.example:8443", "secret")
     try:
-        assert len(created) == (1 if expected else 2)
-        assert created[0]["http2"] is expected
-        if not expected:
-            assert created[1]["http2"] is False
-            assert created[1]["limits"].max_connections == 100
-            assert created[1]["limits"].max_keepalive_connections == 0
-            assert relay._data_client is not relay.client
-        else:
-            assert relay._data_client is None
-        assert created[0]["timeout"] == 30.0
-        assert created[0]["trust_env"] is False
-        assert created[0]["follow_redirects"] is False
+        assert len(created) == 2
+        for kwargs in created:
+            assert kwargs["http2"] is False
+            assert kwargs["timeout"] == 30.0
+            assert kwargs["trust_env"] is False
+            assert kwargs["follow_redirects"] is False
+        assert created[1]["limits"].max_connections == 100
+        assert created[1]["limits"].max_keepalive_connections == 0
+        assert relay._data_client is not relay.client
     finally:
         await relay.close()
-
 
 
 @pytest.mark.asyncio

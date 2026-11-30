@@ -374,3 +374,56 @@ async def test_budget_expiry_does_not_cancel_or_duplicate_running_worker(tmp_pat
             await asyncio.gather(*list(app.state.relay.tasks))
     assert len(app.state.relay.executions) == 1
     assert calls == [BODY]
+
+
+
+@pytest.mark.asyncio
+async def test_data_attempt_budget_retries_only_after_same_execution_awaits_data(monkeypatch):
+    from r2relay_local import relay as relay_module
+
+    # Exercise the real cancellation/reconciliation path without a 10s sleep.
+    # Production formula is tested independently.
+    monkeypatch.setattr(relay_module, "data_attempt_timeout", lambda size: 0.05)
+    paths = []
+    data_attempts = 0
+    first_cancelled = False
+
+    async def handler(request):
+        nonlocal data_attempts, first_cancelled
+        path = request.url.path
+        paths.append(path)
+        if path.endswith("/prepare"):
+            # Prepare must not inherit the DATA budget.
+            await asyncio.sleep(0.08)
+            return httpx.Response(200, json={"status": "MISS", "execution_id": "e",
+                                            "transfer_id": "t"})
+        if "/data/" in path:
+            data_attempts += 1
+            assert request.content == BODY
+            if data_attempts == 1:
+                try:
+                    await asyncio.sleep(10)
+                except asyncio.CancelledError:
+                    first_cancelled = True
+                    raise
+            return httpx.Response(200, json={"status": "STAGED"})
+        assert path == "/v1/executions/e"
+        # Query must not inherit the DATA budget.
+        await asyncio.sleep(0.08)
+        if data_attempts == 1:
+            assert first_cancelled
+            return httpx.Response(200, json={"status": "QUEUED",
+                                            "upload_phase": "AWAITING_DATA",
+                                            "attempts": 0})
+        return httpx.Response(200, json={"status": "SUCCEEDED", "upload_phase": "STAGED",
+            "attempts": 1, "upstream_response": {"status_code": 200,
+                "headers": [["ETag", '"actual"']], "body_base64": ""}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        relay = RelayClient("https://vps", "test", client=client, execution_timeout=2)
+        relay.upload_retry_delays = (0, 0, 0)
+        result = await relay.upload(URL, [], BODY)
+    assert result.status == 200
+    assert first_cancelled
+    assert paths == ["/v1/parts/prepare", "/v1/parts/data/t", "/v1/executions/e",
+                     "/v1/parts/data/t", "/v1/executions/e"]

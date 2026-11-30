@@ -25,10 +25,46 @@ def tls_files(tmp_path_factory):
     return cert, key
 
 
+class _RawTLSPeer:
+    """TLS via MemoryBIO so TCP RST is not translated into SSL EOF."""
+    def __init__(self, raw, context):
+        self.raw = raw
+        self.incoming = ssl.MemoryBIO()
+        self.outgoing = ssl.MemoryBIO()
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_side=True)
+
+    def flush(self):
+        while self.outgoing.pending:
+            self.raw.sendall(self.outgoing.read())
+
+    def call(self, operation):
+        while True:
+            try:
+                result = operation()
+                self.flush()
+                return result
+            except ssl.SSLWantReadError:
+                self.flush()
+                data = self.raw.recv(65536)
+                if not data:
+                    raise EOFError
+                self.incoming.write(data)
+            except ssl.SSLWantWriteError:
+                self.flush()
+
+    def handshake(self):
+        self.call(self.tls.do_handshake)
+
+    def recv(self):
+        return self.call(lambda: self.tls.read(65536))
+
+    def send(self, data):
+        self.call(lambda: self.tls.write(data))
+
+
 @pytest.mark.parametrize("mode", ["read_timeout", "write_timeout", "cancel", "success", "http_error"])
 async def test_data_socket_close(mode, tls_files, monkeypatch, caplog):
     cert, key = tls_files
-    monkeypatch.setenv("R2_RELAY_HTTP2", "0")
     monkeypatch.setenv("R2_RELAY_VPS_CA_FILE", str(cert))
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
@@ -42,37 +78,39 @@ async def test_data_socket_close(mode, tls_files, monkeypatch, caplog):
         raw, _ = listener.accept()
         with raw:
             raw.settimeout(5)
-            with context.wrap_socket(raw, server_side=True, suppress_ragged_eofs=False) as conn:
-                if mode == "write_timeout":
-                    # Leave the sender's TCP/transport queue full until its write times out.
-                    time.sleep(1)
-                try:
-                    incoming = b""
-                    while b"\r\n\r\n" not in incoming:
-                        chunk = conn.recv(65536)
-                        if not chunk:
-                            return "EOF"
-                        incoming += chunk
-                    header, data = incoming.split(b"\r\n\r\n", 1)
-                    assert b"connection: close" in header.lower()
-                    got_headers.set()
-                    if mode in ("success", "http_error"):
-                        size = int(next(line.split(b":", 1)[1] for line in header.split(b"\r\n")
-                                        if line.lower().startswith(b"content-length:")))
-                        while len(data) < size:
-                            chunk = conn.recv(65536)
-                            assert chunk
-                            data += chunk
-                        status = b"200 OK" if mode == "success" else b"408 Request Timeout"
-                        conn.sendall(b"HTTP/1.1 " + status +
-                                     b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    while conn.recv(65536):
-                        pass
-                    return "EOF"
-                except ConnectionResetError:
-                    return "RST"
-                except ssl.SSLEOFError:
-                    return "EOF"
+            conn = _RawTLSPeer(raw, context)
+            conn.handshake()
+            if mode == "write_timeout":
+                # Leave the sender's TCP/transport queue full until its write times out.
+                time.sleep(1)
+            try:
+                incoming = b""
+                while b"\r\n\r\n" not in incoming:
+                    chunk = conn.recv()
+                    if not chunk:
+                        return "EOF"
+                    incoming += chunk
+                header, data = incoming.split(b"\r\n\r\n", 1)
+                assert b"connection: close" in header.lower()
+                got_headers.set()
+                if mode in ("success", "http_error"):
+                    size = int(next(line.split(b":", 1)[1] for line in header.split(b"\r\n")
+                                    if line.lower().startswith(b"content-length:")))
+                    while len(data) < size:
+                        chunk = conn.recv()
+                        assert chunk
+                        data += chunk
+                    status = b"200 OK" if mode == "success" else b"408 Request Timeout"
+                    conn.send(b"HTTP/1.1 " + status +
+                              b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                # Read the raw TCP socket, not SSL's translated EOF.
+                while raw.recv(65536):
+                    pass
+                return "EOF"
+            except ConnectionResetError:
+                return "RST"
+            except EOFError:
+                return "EOF"
 
     peer_task = asyncio.create_task(asyncio.to_thread(peer))
     relay = RelayClient(f"https://127.0.0.1:{listener.getsockname()[1]}", "private-token",

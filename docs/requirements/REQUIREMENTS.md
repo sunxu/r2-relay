@@ -15,7 +15,7 @@
 | RLY-003 | P0 | 调用方启动时将原有 CA 与代理 CA 合并；保持 TLS 验证，目标站证书有正确 SAN。 |
 | RLY-004 | P0 | 目标 UploadPart 请求必须先完整读取进本地内存、再根据请求字节计算 MD5、查询 VPS；有全局内存预算与合法大请求直传路径。 |
 | RLY-005 | P0 | VPS 内容缓存的唯一键为小写十六进制 MD5，不使用其他字段判断缓存 HIT；不专门处理同 MD5 首次并发写入和恶意 MD5 碰撞。 |
-| RLY-006 | P0 | 本地→VPS 使用 HTTPS 连接池，优先 HTTP/2，VPS 监听 8443；MISS 才传分片正文，HIT 不传正文。上传状态默认每 600 毫秒轮询；Prepare/数据各最多额外重试 2 次，查询连续最多额外重试 3 次；HTTPX 默认 30 秒，上传总预算 TOML 默认 75 秒。 |
+| RLY-006 | P0 | 本地→VPS 使用 HTTPS HTTP/1.1 连接池（DATA 独立连接），VPS 监听 8443；MISS 才传分片正文，HIT 不传正文。上传状态默认每 600 毫秒轮询；Prepare/数据各最多额外重试 2 次，查询连续最多额外重试 3 次；HTTPX 默认操作超时 30 秒，DATA 单次总预算 max(10, size_bytes × 8 / 8,000,000) 秒且受上传剩余总预算限制，异常 DATA 尝试强制关闭 TCP；上传总预算 TOML 默认 75 秒。 |
 | RLY-007 | P0 | VPS 磁盘保存原始分片，接收上限默认 512 MiB（环境变量可覆盖）；完整发布后立即安排该请求的 R2 PUT；不同 R2 请求保留独立原 URL/签名上下文。同一 v2 request_id 只创建一个执行，未知 Prepare 仅恢复原执行，数据重传须确认原执行等待正文。 |
 | RLY-008 | P0 | 缓存从首次完整写入 VPS 起固定保留 1800 秒；命中与重试均不续期；到期停止命中并删除。 |
 | RLY-009 | P0 | VPS 缓存索引与上传任务状态在单 Python 进程内维护，不使用数据库；重启扫描磁盘文件名，恢复尚未到期的完整 MD5 缓存文件。 |
@@ -66,3 +66,5 @@
 - Owner 确认 VPS 最大分片 512 MiB，默认代码及部署示例对齐；默认上传轮询 600ms。明确容量拒绝及丢失缓存 507 的严格终态恢复遵循现行 RLY-012。
 
 - RLY-006/029/033/039：上传预算和轮询仅用于 PUT；Mac Remote 下载使用独立 TOML `download.remote.total_timeout_seconds`（默认 900 秒）和 `download.remote.poll_interval_ms`（默认 200 毫秒），正整数，旧配置继承；GET 不再读取上传执行预算或轮询间隔。保持既有下载协议、单次 HTTP 超时及 Local 后端不变。
+
+- 2026-11-30 Owner 授权 RLY-006/015：Mac RelayClient → VPS 固定 HTTP/1.1；DATA 单次预算按 8 Mbps（十进制）计算、下限 10 秒，受上传剩余预算限制；独立 DATA socket 超时/取消时尝试 abortive close，保留原安全恢复。原调用方、Local Range 直连、VPS/Caddy、VPS→R2 与下载预算不变。Remote GET 验收改为实际 HTTP/1.1，历史验收证据不改写。

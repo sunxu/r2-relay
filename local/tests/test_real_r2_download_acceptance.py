@@ -90,16 +90,16 @@ def test_real_r2_hash_result_supports_memory_and_disk(tmp_path):
 @pytest.mark.parametrize(
     ("protocol", "remote_failures", "disk_used", "memory_used", "leave_temp_file", "leave_body", "expected_pass"),
     [
-        ("HTTP/2", 0, 0, 0, False, False, True),
-        ("HTTP/1.1", 0, 0, 0, False, False, False),
-        ("HTTP/2", 1, 0, 0, False, False, False),
-        ("HTTP/2", 0, 1, 0, False, False, False),
-        ("HTTP/2", 0, 0, 1, False, False, False),
-        ("HTTP/2", 0, 0, 0, True, False, False),
-        ("HTTP/2", 0, 0, 0, False, True, False),
+        ("HTTP/1.1", 0, 0, 0, False, False, True),
+        ("HTTP/2", 0, 0, 0, False, False, False),
+        ("HTTP/1.1", 1, 0, 0, False, False, False),
+        ("HTTP/1.1", 0, 1, 0, False, False, False),
+        ("HTTP/1.1", 0, 0, 1, False, False, False),
+        ("HTTP/1.1", 0, 0, 0, True, False, False),
+        ("HTTP/1.1", 0, 0, 0, False, True, False),
     ],
 )
-def test_real_r2_acceptance_pass_requires_http2_and_complete_cleanup(
+def test_real_r2_acceptance_pass_requires_http1_and_complete_cleanup(
     tmp_path, monkeypatch, capsys,
     protocol, remote_failures, disk_used, memory_used, leave_temp_file, leave_body, expected_pass
 ):
@@ -178,7 +178,7 @@ def test_real_r2_acceptance_pass_requires_http2_and_complete_cleanup(
     assert report["status"] == ("PASS_REAL" if expected_pass else "FAIL_REAL")
     assert report["http_status"] == 206
     assert report["mac_to_vps_http_versions"] == [protocol]
-    assert report["http2_ok"] is (protocol == "HTTP/2")
+    assert report["http1_ok"] is (protocol == "HTTP/1.1")
     assert report["expected_sha256_match"] is True
     assert report["expected_headers_match"] is True
     assert report["header_checks"] == {
