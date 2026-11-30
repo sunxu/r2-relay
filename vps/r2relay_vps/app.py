@@ -355,10 +355,12 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                 remaining = state.execution_ttl - (time.time() - _created)
                 if remaining <= 0:
                     raise TimeoutError()
-                async with asyncio.timeout(remaining):
-                    entry = await state.store.put(p.md5, request.stream(), p.size, timing=timing)
+                with timing.activate():
+                    async with asyncio.timeout(remaining):
+                        entry = await state.store.put(p.md5, request.stream(), p.size)
             else:
-                entry = await state.store.put(p.md5, request.stream(), p.size, timing=timing)
+                with timing.activate():
+                    entry = await state.store.put(p.md5, request.stream(), p.size)
             staged = True
         except TimeoutError as exc:
             if retry_protocol:

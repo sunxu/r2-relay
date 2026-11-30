@@ -22,7 +22,8 @@ async def test_cache_timing_observes_stream_and_existing_entry(tmp_path):
         yield b"llo"
 
     timing = UploadTiming()
-    entry = await cache.put(key, stream(), len(body), timing=timing)
+    with timing.activate():
+        entry = await cache.put(key, stream(), len(body))
     assert entry.path.read_bytes() == body
     assert timing.bytes_received == len(body)
     assert timing.chunks == 2
@@ -33,7 +34,8 @@ async def test_cache_timing_observes_stream_and_existing_entry(tmp_path):
                ("read_wait", "setup", "write", "flush", "file_fsync", "dir_fsync"))
 
     hit = UploadTiming()
-    assert await cache.put(key, stream(), len(body), timing=hit) == entry
+    with hit.activate():
+        assert await cache.put(key, stream(), len(body)) == entry
     assert hit.cache_mode == "existing"
     assert hit.bytes_received == len(body)
     assert "write" not in hit.durations
@@ -80,3 +82,27 @@ async def test_data_timing_log_is_correlated_and_safe(tmp_path, caplog, valid):
     assert int(fields["received_bytes"]) == len(body) - (0 if valid else 1)
     assert float(fields["total_ms"]) >= 0
     assert all(s not in lines[0] for s in ("private-token", "private-upload", "private-body"))
+
+
+@pytest.mark.asyncio
+async def test_timing_context_isolated_and_restored(tmp_path):
+    cache = CacheStore(tmp_path)
+
+    async def upload(body):
+        timing = UploadTiming()
+        async def stream():
+            yield body[:1]
+            await asyncio.sleep(0)
+            yield body[1:]
+        with timing.activate():
+            await cache.put(hashlib.md5(body).hexdigest(), stream(), len(body))
+        return timing
+
+    first, second = await asyncio.gather(upload(b"abc"), upload(b"1234567"))
+    assert (first.bytes_received, second.bytes_received) == (3, 7)
+    assert first.chunks == second.chunks == 2
+    # A subsequent uninstrumented call must not mutate either prior request.
+    async def later():
+        yield b"other"
+    await cache.put(hashlib.md5(b"other").hexdigest(), later(), 5)
+    assert (first.bytes_received, second.bytes_received) == (3, 7)

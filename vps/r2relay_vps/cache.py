@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import time
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator
@@ -41,6 +42,14 @@ class UploadTiming:
     durations: dict[str, float] = field(default_factory=dict)
 
     @contextmanager
+    def activate(self):
+        token = _upload_timing.set(self)
+        try:
+            yield
+        finally:
+            _upload_timing.reset(token)
+
+    @contextmanager
     def measure(self, name: str):
         start = time.perf_counter()
         try:
@@ -68,6 +77,9 @@ class UploadTiming:
                 self.chunks += 1
                 self.bytes_received += len(chunk)
             yield chunk
+
+
+_upload_timing: ContextVar[UploadTiming | None] = ContextVar("upload_timing", default=None)
 
 
 class CacheStore:
@@ -129,15 +141,14 @@ class CacheStore:
                 count += 1
         return count
 
-    async def put(self, md5: str, chunks: AsyncIterator[bytes], expected_size: int,
-                  *, timing: UploadTiming | None = None) -> CacheEntry:
+    async def put(self, md5: str, chunks: AsyncIterator[bytes], expected_size: int) -> CacheEntry:
         """Publish only the first complete writer; never reset a live entry's TTL.
 
         All writers consume and validate the declared request body. We deliberately
         do not hash bytes on the VPS: the local client supplies the MD5 cache key.
         A hard-link publish is atomic and fails if another first writer won.
         """
-        timing = timing if timing is not None else UploadTiming()
+        timing = _upload_timing.get() or UploadTiming()
         chunks = timing.observe(chunks)
         if expected_size < 0:
             raise ValueError("invalid size")
