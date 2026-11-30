@@ -8,6 +8,9 @@ import tomllib
 
 _MIB = 1024 * 1024
 DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS = 75
+DEFAULT_UPLOAD_POLL_INTERVAL_MS = 600
+DEFAULT_UPLOAD_DATA_MIN_MBPS = 8
+DEFAULT_UPLOAD_DATA_MIN_TIMEOUT_SECONDS = 10
 DEFAULT_REMOTE_DOWNLOAD_TOTAL_TIMEOUT_SECONDS = 900
 DEFAULT_REMOTE_DOWNLOAD_POLL_INTERVAL_MS = 200
 DEFAULT_CONFIG = Path(__file__).with_name("defaults.toml")
@@ -42,6 +45,9 @@ class Settings:
     download_predownload_dir: Path = Path.home() / ".cache" / "r2-relay" / "predownload"
 
     upload_total_timeout_seconds: int = DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS
+    upload_poll_interval_ms: int = DEFAULT_UPLOAD_POLL_INTERVAL_MS
+    upload_data_min_mbps: int = DEFAULT_UPLOAD_DATA_MIN_MBPS
+    upload_data_min_timeout_seconds: int = DEFAULT_UPLOAD_DATA_MIN_TIMEOUT_SECONDS
     download_remote_total_timeout_seconds: int = DEFAULT_REMOTE_DOWNLOAD_TOTAL_TIMEOUT_SECONDS
     download_remote_poll_interval_ms: int = DEFAULT_REMOTE_DOWNLOAD_POLL_INTERVAL_MS
 
@@ -88,8 +94,9 @@ def load_settings(config_path: Path | None = None) -> Settings:
     max_part_mib = upload["max_part_mib"]
     global_buffer_mib = upload["global_buffer_mib"]
     total_timeout_seconds = upload["total_timeout_seconds"]
-    if type(total_timeout_seconds) is not int or total_timeout_seconds < 1:
-        raise ValueError("upload.total_timeout_seconds must be a positive integer")
+    for name in ("total_timeout_seconds", "poll_interval_ms", "data_min_mbps", "data_min_timeout_seconds"):
+        if type(upload[name]) is not int or upload[name] < 1:
+            raise ValueError(f"upload.{name} must be a positive integer")
     if type(max_part_mib) is not int or max_part_mib < 1:
         raise ValueError("upload.max_part_mib must be a positive integer")
     if type(global_buffer_mib) is not int or global_buffer_mib < 1:
@@ -151,6 +158,9 @@ def load_settings(config_path: Path | None = None) -> Settings:
         global_budget_bytes=global_buffer_mib * _MIB,
         source=source,
         upload_total_timeout_seconds=total_timeout_seconds,
+        upload_poll_interval_ms=upload["poll_interval_ms"],
+        upload_data_min_mbps=upload["data_min_mbps"],
+        upload_data_min_timeout_seconds=upload["data_min_timeout_seconds"],
         download_remote_total_timeout_seconds=remote_download["total_timeout_seconds"],
         download_remote_poll_interval_ms=remote_download["poll_interval_ms"],
         download_enabled=enabled,

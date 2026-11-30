@@ -215,6 +215,7 @@ async def test_startup_logs_only_selected_backend_and_safe_configuration(
     try:
         out = caplog.text
         assert "upload buffer config loaded" in out
+        assert "poll_interval_ms=600 data_min_mbps=8 data_min_timeout_seconds=10" in out
         assert "download config loaded enabled=True" in out
         assert f"backend={selected_backend}" in out
         assert "max_temp_mib=512" in out
@@ -238,13 +239,17 @@ async def test_startup_logs_only_selected_backend_and_safe_configuration(
 async def test_build_addon_uses_configured_upload_budget(tmp_path, monkeypatch):
     from r2relay_local import addon as addon_module
     path = tmp_path / "config.toml"
-    path.write_text("[upload]\ntotal_timeout_seconds = 121\n")
+    path.write_text("[upload]\ntotal_timeout_seconds = 121\npoll_interval_ms = 125\n"
+                    "data_min_mbps = 16\ndata_min_timeout_seconds = 3\n")
     monkeypatch.setenv("R2_RELAY_CONFIG", str(path))
     monkeypatch.setenv("R2_RELAY_TOKEN", "test")
     monkeypatch.setenv("R2_RELAY_VPS_URL", "https://vps.example")
     obj = addon_module.build_addon()
     try:
         assert obj.relay.execution_timeout == 121
+        assert obj.relay.poll_interval == 0.125
+        assert obj.relay.data_min_mbps == 16
+        assert obj.relay.data_min_timeout_seconds == 3
         assert obj.relay.client.timeout.read == 30
     finally:
         await obj.done()

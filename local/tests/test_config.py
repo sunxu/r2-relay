@@ -12,6 +12,9 @@ class UploadBufferConfigTests(unittest.TestCase):
         self.assertEqual(settings.max_part_mib, 128)
         self.assertEqual(settings.global_buffer_mib, 1024)
         self.assertEqual(settings.upload_total_timeout_seconds, 75)
+        self.assertEqual(settings.upload_poll_interval_ms, 600)
+        self.assertEqual(settings.upload_data_min_mbps, 8)
+        self.assertEqual(settings.upload_data_min_timeout_seconds, 10)
         self.assertEqual(settings.download_remote_total_timeout_seconds, 900)
         self.assertEqual(settings.download_remote_poll_interval_ms, 200)
         self.assertFalse(settings.download_enabled)
@@ -33,6 +36,9 @@ class UploadBufferConfigTests(unittest.TestCase):
                 "max_part_mib = 64\n"
                 "global_buffer_mib = 256\n"
                 "total_timeout_seconds = 120\n"
+                "poll_interval_ms = 125\n"
+                "data_min_mbps = 16\n"
+                "data_min_timeout_seconds = 3\n"
                 "[download]\n"
                 "enabled = true\n"
                 "max_temp_mib = 4096\n"
@@ -49,6 +55,9 @@ class UploadBufferConfigTests(unittest.TestCase):
         self.assertEqual(settings.max_part_mib, 64)
         self.assertEqual(settings.global_buffer_mib, 256)
         self.assertEqual(settings.upload_total_timeout_seconds, 120)
+        self.assertEqual(settings.upload_poll_interval_ms, 125)
+        self.assertEqual(settings.upload_data_min_mbps, 16)
+        self.assertEqual(settings.upload_data_min_timeout_seconds, 3)
         self.assertEqual(settings.download_remote_total_timeout_seconds, 1800)
         self.assertEqual(settings.download_remote_poll_interval_ms, 350)
         self.assertTrue(settings.download_enabled)
@@ -59,13 +68,16 @@ class UploadBufferConfigTests(unittest.TestCase):
     def test_timeout_overrides_are_independent(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.toml"
-            path.write_text("[upload]\ntotal_timeout_seconds = 1\n")
+            path.write_text("[upload]\ntotal_timeout_seconds = 1\npoll_interval_ms = 1\ndata_min_mbps = 20\ndata_min_timeout_seconds = 3\n")
             settings = load_settings(path)
             self.assertEqual(settings.download_remote_total_timeout_seconds, 900)
             self.assertEqual(settings.download_remote_poll_interval_ms, 200)
             path.write_text("[download.remote]\ntotal_timeout_seconds = 1800\npoll_interval_ms = 350\n")
             settings = load_settings(path)
             self.assertEqual(settings.upload_total_timeout_seconds, 75)
+            self.assertEqual(settings.upload_poll_interval_ms, 600)
+            self.assertEqual(settings.upload_data_min_mbps, 8)
+            self.assertEqual(settings.upload_data_min_timeout_seconds, 10)
 
     def test_local_does_not_require_remote_small_memory_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,6 +185,11 @@ class UploadBufferConfigTests(unittest.TestCase):
             "[upload]\ntotal_timeout_seconds = -1\n",
             "[upload]\ntotal_timeout_seconds = 1.5\n",
             "[upload]\ntotal_timeout_seconds = true\n",
+            *(
+                f"[upload]\n{name} = {value}\n"
+                for name in ("poll_interval_ms", "data_min_mbps", "data_min_timeout_seconds")
+                for value in ("0", "-1", "1.5", "true")
+            ),
             *(
                 f"[download.remote]\n{name} = {value}\n"
                 for name in ("total_timeout_seconds", "poll_interval_ms")

@@ -5,6 +5,10 @@ max_part_mib = 128
 global_buffer_mib = 1024
 # Entire relay upload, including retries and polling, per UploadPart.
 total_timeout_seconds = 75
+# Upload status polling and DATA attempt budget.
+poll_interval_ms = 600
+data_min_mbps = 8
+data_min_timeout_seconds = 10
 
 # 下载默认关闭。启用前需根据 Mac 内存与临时磁盘容量明确设置预算。
 [download]
