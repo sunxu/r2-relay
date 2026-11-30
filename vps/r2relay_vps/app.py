@@ -16,7 +16,7 @@ from fastapi.responses import StreamingResponse
 from starlette.requests import ClientDisconnect
 from pydantic import BaseModel, Field
 
-from .cache import CacheStore, MD5_PATTERN
+from .cache import CacheStore, MD5_PATTERN, UploadTiming
 from .config import DownloadSettings, load_download_settings
 from .downloads import DownloadError, DownloadManager
 from .worker import R2Worker
@@ -347,6 +347,8 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
             state.receiving.add(transfer_id)
             record["upload_phase"] = "RECEIVING"
         received_at = time.perf_counter()
+        timing = UploadTiming(started=received_at)
+        prepare_to_data_ms = (time.time() - _created) * 1000
         staged = False
         try:
             if retry_protocol:
@@ -354,9 +356,9 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                 if remaining <= 0:
                     raise TimeoutError()
                 async with asyncio.timeout(remaining):
-                    entry = await state.store.put(p.md5, request.stream(), p.size)
+                    entry = await state.store.put(p.md5, request.stream(), p.size, timing=timing)
             else:
-                entry = await state.store.put(p.md5, request.stream(), p.size)
+                entry = await state.store.put(p.md5, request.stream(), p.size, timing=timing)
             staged = True
         except TimeoutError as exc:
             if retry_protocol:
@@ -391,6 +393,22 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
             raise HTTPException(status_code=507, detail="VPS cache unavailable",
                                 headers={"X-R2-Relay-Cache-Rejected": execution_id}) from exc
         finally:
+            LOG.info(
+                "upload_data_timing execution_id=%s outcome=%s cache_mode=%s "
+                "expected_bytes=%d received_bytes=%d chunks=%d "
+                "prepare_to_data_ms=%.1f first_body_ms=%.1f last_body_ms=%.1f "
+                "body_eof_ms=%.1f read_wait_ms=%.1f max_read_wait_ms=%.1f "
+                "setup_ms=%.1f write_ms=%.1f flush_ms=%.1f file_fsync_ms=%.1f "
+                "dir_fsync_ms=%.1f total_ms=%.1f",
+                execution_id, "staged" if staged else "not_staged", timing.cache_mode,
+                p.size, timing.bytes_received, timing.chunks,
+                prepare_to_data_ms, timing.first_ms, timing.last_ms, timing.eof_ms,
+                timing.durations.get("read_wait", 0.0), timing.max_read_wait_ms,
+                timing.durations.get("setup", 0.0), timing.durations.get("write", 0.0),
+                timing.durations.get("flush", 0.0), timing.durations.get("file_fsync", 0.0),
+                timing.durations.get("dir_fsync", 0.0),
+                (time.perf_counter() - received_at) * 1000,
+            )
             if retry_protocol:
                 state.receiving.discard(transfer_id)
                 if record["upload_phase"] == "RECEIVING":
