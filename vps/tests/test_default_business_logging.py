@@ -17,13 +17,16 @@ def test_default_uvicorn_business_logging(tmp_path):
         import uvicorn
         from r2relay_vps.app import create_app
         from r2relay_vps.cache import CacheStore
-        from r2relay_vps.config import DownloadSettings
+        from r2relay_vps.config import load_download_settings
 
         uvicorn.Config("r2relay_vps.app:create_app", factory=True)
+        logging.getLogger("httpx").setLevel(logging.INFO)
+        logging.getLogger("httpcore").setLevel(logging.DEBUG)
         root = Path(sys.argv[1])
         app = create_app(CacheStore(root / "cache"), token="secret-test-token",
                          r2_transport=httpx.MockTransport(lambda r: httpx.Response(200)),
-                         download_settings=DownloadSettings(), download_root=root / "downloads")
+                         download_settings=load_download_settings(download_config_path=root / "absent.toml"),
+                         download_root=root / "downloads")
 
         async def main():
             async with app.router.lifespan_context(app):
