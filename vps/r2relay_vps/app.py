@@ -22,6 +22,29 @@ from .downloads import DownloadError, DownloadManager
 from .worker import R2Worker
 
 LOG = logging.getLogger('r2relay.vps')
+DEFAULT_DATA_IDLE_TIMEOUT_SECONDS = 5
+
+
+class DataBodyIdleTimeout(Exception):
+    """The DATA body made no progress within its independent idle budget."""
+
+
+async def _body_with_idle_timeout(chunks, seconds: int):
+    """Limit only reads; empty chunks do not reset the progress budget."""
+    iterator = aiter(chunks)
+    while True:
+        try:
+            async with asyncio.timeout(seconds):
+                while True:
+                    chunk = await anext(iterator)
+                    if chunk:
+                        break
+        except StopAsyncIteration:
+            return
+        except TimeoutError as exc:
+            raise DataBodyIdleTimeout() from exc
+        # Do not keep the timer active during cache writes/flush/fsync.
+        yield chunk
 
 
 def _configure_business_logging() -> None:
@@ -81,6 +104,11 @@ class State:
         self.max_executions = int(os.environ.get("R2_RELAY_MAX_EXECUTIONS", "512"))
         self.max_concurrent = int(os.environ.get("R2_RELAY_MAX_CONCURRENT", "16"))
         self.execution_ttl = int(os.environ.get("R2_RELAY_EXECUTION_TTL", "900"))
+        self.data_idle_timeout_seconds = int(os.environ.get(
+            "R2_RELAY_DATA_IDLE_TIMEOUT_SECONDS", str(DEFAULT_DATA_IDLE_TIMEOUT_SECONDS)
+        ))
+        if self.data_idle_timeout_seconds < 1:
+            raise ValueError("R2_RELAY_DATA_IDLE_TIMEOUT_SECONDS must be a positive integer")
         self.semaphore = asyncio.Semaphore(self.max_concurrent)
         # Cap retained base64 response payloads independently of execution count.
         self.max_retained_result_bytes = int(
@@ -370,6 +398,7 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
         timing = UploadTiming(started=received_at)
         prepare_to_data_ms = (time.time() - _created) * 1000
         staged = False
+        body = _body_with_idle_timeout(request.stream(), state.data_idle_timeout_seconds)
         try:
             if retry_protocol:
                 remaining = state.execution_ttl - (time.time() - _created)
@@ -377,11 +406,21 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                     raise TimeoutError()
                 with timing.activate():
                     async with asyncio.timeout(remaining):
-                        entry = await state.store.put(p.md5, request.stream(), p.size)
+                        entry = await state.store.put(p.md5, body, p.size)
             else:
                 with timing.activate():
-                    entry = await state.store.put(p.md5, request.stream(), p.size)
+                    entry = await state.store.put(p.md5, body, p.size)
             staged = True
+        except DataBodyIdleTimeout as exc:
+            # CacheStore has already unwound and removed its partial file.
+            # Keep v2 replayable; the existing finally releases RECEIVING.
+            LOG.warning(
+                "upload_data_idle_timeout execution_id=%s error_type=%s http_status=408 "
+                "idle_timeout_seconds=%d received_bytes=%d expected_bytes=%d elapsed_ms=%.1f",
+                execution_id, type(exc).__name__, state.data_idle_timeout_seconds,
+                timing.bytes_received, p.size, (time.perf_counter() - received_at) * 1000,
+            )
+            raise HTTPException(status_code=408, detail="DATA body idle timeout") from exc
         except TimeoutError as exc:
             if retry_protocol:
                 record["status"] = "FAILED"

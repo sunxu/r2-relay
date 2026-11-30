@@ -102,3 +102,5 @@
 - PR #95 / T04/T10/T13/T18：固定 RelayClient HTTP/1.1，验证 DATA 大小预算及总预算截断，真实 TLS socket 对端区分 RST 和 EOF；ReadTimeout/WriteTimeout/取消触发 RST，正常完成及完整 HTTP 错误不触发；状态查询、原执行重传和下载预算不变。Remote GET 验收脚本 v2 要求实际 HTTP/1.1，历史 HTTP/2 验收不改写；原调用方 HTTP/2 仍须通过既有测试。真实 macOS/VPS 尚需验收。
 
 - T04/T10/T18/T34/T35/T36 / Issue #96：验证三项上传时序配置的默认值、覆盖值、非法值拒绝、旧 TOML 兼容、addon 生效及日志、DATA 取消/两阶段轮询/安全重试；下载预算、HTTPX 超时和上传总预算不变。离线验收不代替生产验证。
+
+- Issue #98 / T04/T15/T18：VPS DATA 首块、分块间、缺失 EOF 无进展超时；持续有进展的传输可超过 5 秒，空数据不得续期；超时清理临时文件、无 Worker、v2 同 transfer_id 重试仅启动一次 Worker；原执行 TTL、v1 及下载回归。仅离线验收。

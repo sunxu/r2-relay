@@ -70,3 +70,5 @@
 - 2026-11-30 Owner 授权 RLY-006/015：Mac RelayClient → VPS 固定 HTTP/1.1；DATA 单次预算按 8 Mbps（十进制）计算、下限 10 秒，受上传剩余预算限制；独立 DATA socket 超时/取消时尝试 abortive close，保留原安全恢复。原调用方、Local Range / Predownload 直连、VPS/Caddy、VPS→R2 与下载预算不变。Remote GET 验收改为实际 HTTP/1.1，历史验收证据不改写。
 
 - Owner 2026-11-30 / RLY-006/015：新增本地 TOML `upload.poll_interval_ms`、`upload.data_min_mbps`、`upload.data_min_timeout_seconds`，均为正整数，默认 600/8/10，兼容旧配置；启动日志记录生效值，保留总预算截断、独立下载预算及原安全恢复。
+
+- Owner 授权 / Issue #98 / RLY-006/007/015：VPS DATA 请求体等待新非空数据或 EOF 的无进展超时默认 5 秒，环境变量 `R2_RELAY_DATA_IDLE_TIMEOUT_SECONDS` 为正整数；不限制连续有效传输或缓存磁盘写入。超时内部返回 408，清理临时文件，v2 保留原执行并恢复 AWAITING_DATA；原执行 TTL、v1 失败语义、R2 Worker、直传安全边界及下载保持不变。
