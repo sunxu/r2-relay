@@ -24,6 +24,25 @@ from .worker import R2Worker
 LOG = logging.getLogger('r2relay.vps')
 
 
+def _configure_business_logging() -> None:
+    """Use the server's existing handlers; do not reconfigure the root logger."""
+    server = logging.getLogger("uvicorn")
+    if not server.handlers:
+        # Embedded ASGI callers own their logging configuration.
+        return
+    for name in ("r2relay.vps", "r2relay.worker"):
+        logger = logging.getLogger(name)
+        if not logger.handlers and logger.level == logging.NOTSET and logger.propagate:
+            logger.handlers = list(server.handlers)
+            logger.setLevel(logging.INFO)
+            logger.propagate = False
+    # HTTP client INFO/DEBUG can include signed URLs; business logs are redacted.
+    for name in ("httpx", "httpcore"):
+        logger = logging.getLogger(name)
+        if logger.getEffectiveLevel() < logging.WARNING:
+            logger.setLevel(logging.WARNING)
+
+
 class R2Request(BaseModel):
     method: str
     url: str
@@ -168,6 +187,7 @@ def create_app(store: CacheStore | None = None, token: str | None = None,
                download_override_path: Path | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        _configure_business_logging()
         task = asyncio.create_task(_cleanup_loop(app.state.relay))
         try:
             yield
