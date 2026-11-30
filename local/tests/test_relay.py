@@ -145,6 +145,15 @@ def test_data_attempt_budget_at_8_mbps(size_bytes, expected):
     assert data_attempt_timeout(size_bytes) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize("size, rate, minimum, expected", [
+    (10_434_835, 16, 3, 5.2174175),
+    (1, 16, 3, 3),
+    (10_434_835, 4, 30, 30),
+])
+def test_configurable_data_attempt_budget(size, rate, minimum, expected):
+    assert data_attempt_timeout(size, rate, minimum) == pytest.approx(expected)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy_value", [None, "0", "1", "invalid"])
 async def test_relay_client_always_uses_http1(monkeypatch, legacy_value):

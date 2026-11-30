@@ -18,7 +18,10 @@ from urllib.parse import parse_qs, urlsplit
 import httpcore
 import httpx
 
-from .config import DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS
+from .config import (
+    DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS, DEFAULT_UPLOAD_POLL_INTERVAL_MS,
+    DEFAULT_UPLOAD_DATA_MIN_MBPS, DEFAULT_UPLOAD_DATA_MIN_TIMEOUT_SECONDS,
+)
 
 HOP_HEADERS = frozenset({
     "connection", "keep-alive", "proxy-connection", "transfer-encoding",
@@ -28,9 +31,12 @@ EXECUTION_TERMINAL = frozenset({"SUCCEEDED", "FAILED"})
 LOG = logging.getLogger("r2relay.local.timing")
 
 
-def data_attempt_timeout(size_bytes: int) -> float:
-    """8 Mbps decimal line rate, minimum 10 seconds, including DATA ACK."""
-    return max(10.0, size_bytes * 8 / 8_000_000)
+def data_attempt_timeout(
+    size_bytes: int, min_mbps: float = DEFAULT_UPLOAD_DATA_MIN_MBPS,
+    min_timeout_seconds: float = DEFAULT_UPLOAD_DATA_MIN_TIMEOUT_SECONDS,
+) -> float:
+    """Decimal line rate and minimum attempt duration, including DATA ACK."""
+    return max(float(min_timeout_seconds), size_bytes * 8 / (min_mbps * 1_000_000))
 
 
 def is_r2_get(method: str, url: str) -> bool:
@@ -149,7 +155,9 @@ class RelayClient:
         client: httpx.AsyncClient | None = None,
         request_timeout: float = 30.0,
         execution_timeout: float = DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS,
-        poll_interval: float = 0.6,
+        poll_interval: float = DEFAULT_UPLOAD_POLL_INTERVAL_MS / 1000,
+        data_min_mbps: float = DEFAULT_UPLOAD_DATA_MIN_MBPS,
+        data_min_timeout_seconds: float = DEFAULT_UPLOAD_DATA_MIN_TIMEOUT_SECONDS,
     ):
         if not endpoint.startswith("https://") and client is None:
             raise ValueError("VPS relay must use HTTPS")
@@ -174,6 +182,8 @@ class RelayClient:
         self.execution_timeout = execution_timeout
         self.upload_retry_delays = (0.5, 1.0, 2.0)
         self.poll_interval = poll_interval
+        self.data_min_mbps = data_min_mbps
+        self.data_min_timeout_seconds = data_min_timeout_seconds
         self.download_http_versions: list[str] = []
 
     async def close(self) -> None:
@@ -403,7 +413,11 @@ class RelayClient:
             start = time.perf_counter()
             try:
                 remaining = deadline - loop.time()
-                budget = min(remaining, data_attempt_timeout(len(body))) if stage == "data" else remaining
+                budget = remaining
+                if stage == "data":
+                    budget = min(remaining, data_attempt_timeout(
+                        len(body), self.data_min_mbps, self.data_min_timeout_seconds,
+                    ))
                 try:
                     if budget <= 0:
                         raise TimeoutError()

@@ -378,15 +378,12 @@ async def test_budget_expiry_does_not_cancel_or_duplicate_running_worker(tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_data_attempt_budget_retries_only_after_same_execution_awaits_data(monkeypatch):
-    from r2relay_local import relay as relay_module
-
-    # Exercise the real cancellation/reconciliation path without a 10s sleep.
-    # Production formula is tested independently.
-    monkeypatch.setattr(relay_module, "data_attempt_timeout", lambda size: 0.05)
+async def test_data_attempt_budget_retries_only_after_same_execution_awaits_data():
+    # Exercise configured DATA timeout and safe recovery without a 10s sleep.
     paths = []
     data_attempts = 0
     first_cancelled = False
+    polls = []
 
     async def handler(request):
         nonlocal data_attempts, first_cancelled
@@ -409,21 +406,27 @@ async def test_data_attempt_budget_retries_only_after_same_execution_awaits_data
             return httpx.Response(200, json={"status": "STAGED"})
         assert path == "/v1/executions/e"
         # Query must not inherit the DATA budget.
+        polls.append(asyncio.get_running_loop().time())
         await asyncio.sleep(0.08)
         if data_attempts == 1:
             assert first_cancelled
             return httpx.Response(200, json={"status": "QUEUED",
-                                            "upload_phase": "AWAITING_DATA",
+                                            "upload_phase": "RECEIVING" if len(polls) == 1 else "AWAITING_DATA",
                                             "attempts": 0})
+        if len(polls) == 3:
+            return httpx.Response(200, json={"status": "RUNNING", "upload_phase": "STAGED", "attempts": 1})
         return httpx.Response(200, json={"status": "SUCCEEDED", "upload_phase": "STAGED",
             "attempts": 1, "upstream_response": {"status_code": 200,
                 "headers": [["ETag", '"actual"']], "body_base64": ""}})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        relay = RelayClient("https://vps", "test", client=client, execution_timeout=2)
+        relay = RelayClient("https://vps", "test", client=client, execution_timeout=2,
+                            poll_interval=0.03, data_min_mbps=16, data_min_timeout_seconds=0.05)
         relay.upload_retry_delays = (0, 0, 0)
         result = await relay.upload(URL, [], BODY)
     assert result.status == 200
     assert first_cancelled
     assert paths == ["/v1/parts/prepare", "/v1/parts/data/t", "/v1/executions/e",
-                     "/v1/parts/data/t", "/v1/executions/e"]
+                     "/v1/executions/e", "/v1/parts/data/t", "/v1/executions/e", "/v1/executions/e"]
+    assert polls[1] - polls[0] >= 0.10
+    assert polls[3] - polls[2] >= 0.10

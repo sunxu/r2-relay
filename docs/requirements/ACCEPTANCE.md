@@ -100,3 +100,5 @@
 - T34/T35/T36/T32：回归验证上传预算和下载预算互不影响，Remote GET 流式/完整路径可越过短上传预算、使用独立轮询及超时，超时后清理；配置默认值、覆盖、非法值及旧 TOML 兼容。仅离线验收，不声称真实 R2 PASS。
 
 - PR #95 / T04/T10/T13/T18：固定 RelayClient HTTP/1.1，验证 DATA 大小预算及总预算截断，真实 TLS socket 对端区分 RST 和 EOF；ReadTimeout/WriteTimeout/取消触发 RST，正常完成及完整 HTTP 错误不触发；状态查询、原执行重传和下载预算不变。Remote GET 验收脚本 v2 要求实际 HTTP/1.1，历史 HTTP/2 验收不改写；原调用方 HTTP/2 仍须通过既有测试。真实 macOS/VPS 尚需验收。
+
+- T04/T10/T18/T34/T35/T36 / Issue #96：验证三项上传时序配置的默认值、覆盖值、非法值拒绝、旧 TOML 兼容、addon 生效及日志、DATA 取消/两阶段轮询/安全重试；下载预算、HTTPX 超时和上传总预算不变。离线验收不代替生产验证。

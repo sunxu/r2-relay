@@ -21,7 +21,7 @@ python -m r2relay_local
 
 - Content-Length 已知且不超过配置的单分片上限（默认 128 MiB），且全局缓冲预算（默认 1024 MiB）允许时，完整读取分片并计算 MD5。
 - 未知长度、超上限或超预算请求不进入缓存，改走普通流式 R2 直传。两个数值均由 `~/.config/r2-relay/config.toml` 管理，不再通过 `R2_RELAY_BUFFER_BUDGET` 环境变量设置。
-- Prepare 和分片传输各最多额外重试 2 次，状态查询连续最多额外重试 3 次；上传执行状态默认每 600 毫秒轮询（首查立即发起，重试退避独立）。同一 request_id 恢复，不确定 Prepare 仅 replay-only。
+- Prepare 和分片传输各最多额外重试 2 次，状态查询连续最多额外重试 3 次；上传执行状态按 `upload.poll_interval_ms` 轮询（默认 600 毫秒）（首查立即发起，重试退避独立）。同一 request_id 恢复，不确定 Prepare 仅 replay-only。
 - 仅在明确安全时直传：Prepare 全部确定建连失败，或重试耗尽且至少一次收到绑定 request_id 的明确容量拒绝 503、所有尝试均确认未准入/未发送；普通 503 或任何一次不确定结果不允许直传。
 - VPS 缓存写入失败且尚未启动 R2 Worker 时，匹配 execution_id 的 507 可直传；507 确认丢失时，查询到同执行 FAILED、upload_phase=FAILED、attempts=0、CacheStorageUnavailable 且无上游响应，也可直传。
 - VPS → R2 最终失败、不可恢复的未知结果或等待预算耗尽时，终止原请求流（HTTP/1.1 断开，HTTP/2 可重置流），不返回 HTTP 错误码；只有成功才转交真实 R2 状态、ETag、端到端头和正文。原调用方自行决定重试；已启动的 Worker 可能继续执行。
@@ -35,7 +35,7 @@ python -m r2relay_local
 
 RelayClient → VPS:8443 固定 HTTP/1.1，不再读取 `R2_RELAY_HTTP2`。原调用方 → 18585、VPS → R2 及 Local Range / Predownload 直连 R2 的协议行为不变；旧环境变量仅对这两个直连客户端继续生效。
 
-DATA PUT 使用独立有界连接池，每次请求使用独立连接；Prepare、Query 和 Remote 下载保持原连接池。DATA 单次总预算为 `max(10, size_bytes * 8 / 8_000_000)` 秒，取上传剩余总预算与该值的较小值，包含建连、发送和确认，HTTPX 单次操作超时仍为 30 秒。DATA 超时或协程取消时，在 httpcore 正常关闭前尝试设置 SO_LINGER=0 并 abort 底层 asyncio transport。日志 `upload_data_abortive_close outcome=requested` 仅表示已请求强制关闭；不保证对端收到 RST。不兼容时保留普通取消路径并记录 `outcome=unavailable`。注入的自定义 HTTPX Client 不启用 socket 控制；原执行查询、AWAITING_DATA 后重传和禁止竞争性 R2 PUT 的规则不变。独立 DATA 连接会增加 TLS 握手开销。
+DATA PUT 使用独立有界连接池，每次请求使用独立连接；Prepare、Query 和 Remote 下载保持原连接池。DATA 单次总预算为 `max(data_min_timeout_seconds, size_bytes * 8 / (data_min_mbps * 1_000_000))` 秒（默认 10 秒、8 Mbps），取上传剩余总预算与该值的较小值，包含建连、发送和确认，HTTPX 单次操作超时仍为 30 秒。DATA 超时或协程取消时，在 httpcore 正常关闭前尝试设置 SO_LINGER=0 并 abort 底层 asyncio transport。日志 `upload_data_abortive_close outcome=requested` 仅表示已请求强制关闭；不保证对端收到 RST。不兼容时保留普通取消路径并记录 `outcome=unavailable`。注入的自定义 HTTPX Client 不启用 socket 控制；原执行查询、AWAITING_DATA 后重传和禁止竞争性 R2 PUT 的规则不变。独立 DATA 连接会增加 TLS 握手开销。
 
 使用不同内容的受控测试分片（确保 MISS），记录 `data_upload_ms`、`data_mbps`、`vps_http_version=HTTP/1.1` 及 RST 日志。使用独立测试任务，不修改生产 Multipart 有效分片。
 
@@ -58,6 +58,9 @@ schema_version = 1
 max_part_mib = 128
 global_buffer_mib = 1024
 total_timeout_seconds = 75
+poll_interval_ms = 600
+data_min_mbps = 8
+data_min_timeout_seconds = 10
 
 # 下载默认关闭；启用前必须根据 Mac 内存和临时磁盘容量填写预算。
 [download]
@@ -113,4 +116,8 @@ Stage 2 的 Mock R2 全栈验收已覆盖 mitmproxy CONNECT、Caddy TLS/HTTP/2�
 
 ### 上传与 Remote 下载时间预算（独立配置）
 
-`upload.total_timeout_seconds` 默认 75 秒，仅用于 UploadPart；上传轮询保持 600 ms。`download.remote.total_timeout_seconds` 默认 900 秒，从 VPS 创建 GET 任务成功后开始，用于等待响应头、READY Part、完整性检查与本地取回，以及独立的小响应内存准入等待；不是整个调用方 HTTP 请求的硬截止时间。`download.remote.poll_interval_ms` 默认 200 毫秒。两项均为正整数，旧 TOML 自动继承默认值。Remote 单次 HTTP 操作超时和 Local Range 下载机制不变。若此前临时将上传预算设为 900 秒，应按需恢复 75 秒。修改后重启 Mac 代理；无需更新 VPS。
+`upload.total_timeout_seconds` 默认 75 秒，仅用于 UploadPart；上传轮询由 `upload.poll_interval_ms` 配置，默认 600 ms。`download.remote.total_timeout_seconds` 默认 900 秒，从 VPS 创建 GET 任务成功后开始，用于等待响应头、READY Part、完整性检查与本地取回，以及独立的小响应内存准入等待；不是整个调用方 HTTP 请求的硬截止时间。`download.remote.poll_interval_ms` 默认 200 毫秒。两项均为正整数，旧 TOML 自动继承默认值。Remote 单次 HTTP 操作超时和 Local Range 下载机制不变。若此前临时将上传预算设为 900 秒，应按需恢复 75 秒。修改后重启 Mac 代理；无需更新 VPS。
+
+### 上传时序参数
+
+`upload.poll_interval_ms` 默认 600 毫秒，首查立即发起；不改变重试退避。`upload.data_min_mbps` 默认 8（十进制 Mbps），`upload.data_min_timeout_seconds` 默认 10 秒（预算下限，不是固定超时）。三项均为正整数，旧 TOML 继承默认值；修改后重启 Mac 代理，不影响下载。
