@@ -9,10 +9,13 @@ import logging
 import os
 import random
 import re
+import socket
+import struct
 import time
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
+import httpcore
 import httpx
 
 from .config import DEFAULT_UPLOAD_TOTAL_TIMEOUT_SECONDS
@@ -25,12 +28,9 @@ EXECUTION_TERMINAL = frozenset({"SUCCEEDED", "FAILED"})
 LOG = logging.getLogger("r2relay.local.timing")
 
 
-def http2_enabled() -> bool:
-    """Read the opt-in protocol override; preserve HTTP/2 as the default."""
-    value = os.environ.get("R2_RELAY_HTTP2", "1")
-    if value not in ("0", "1"):
-        raise ValueError("R2_RELAY_HTTP2 must be 0 (HTTP/1.1) or 1 (HTTP/2)")
-    return value == "1"
+def data_attempt_timeout(size_bytes: int) -> float:
+    """8 Mbps decimal line rate, minimum 10 seconds, including DATA ACK."""
+    return max(10.0, size_bytes * 8 / 8_000_000)
 
 
 def is_r2_get(method: str, url: str) -> bool:
@@ -94,6 +94,55 @@ class DownloadPartTransportError(RelayOutcomeUnknown):
     """A READY immutable Part read was interrupted; retrying the same GET is safe."""
 
 
+class _DataAbortTrace:
+    """Arm an abortive close before httpcore performs its normal socket close.
+
+    A fresh, exclusive HTTP/1.1 DATA connection is required. Never use this
+    for a reused/shared connection or HTTP/2 (where other streams may exist).
+    httpcore's trace extension exposes the network stream; the asyncio
+    transport itself is an AnyIO implementation detail. If it is unavailable,
+    preserve ordinary HTTPX cancellation and the existing reconciliation.
+    """
+
+    def __init__(self):
+        self.sock = None
+        self.abort = None
+        self.requested = False
+
+    async def __call__(self, event, info):
+        if event == "connection.connect_tcp.complete":
+            stream = info["return_value"]
+            self.sock = stream.get_extra_info("socket")
+            transport = getattr(getattr(stream, "_stream", None), "_transport", None)
+            self.abort = getattr(transport, "abort", None)
+            return
+        if (self.requested or not event.startswith("http11.")
+                or not event.endswith(".failed")
+                or not isinstance(info.get("exception"),
+                                  (httpcore.TimeoutException, asyncio.CancelledError))):
+            return
+        self.requested = True
+        local_port = "na"
+        if self.sock is None or not callable(self.abort):
+            LOG.warning("upload_data_abortive_close outcome=unavailable event=%s", event)
+            return
+        try:
+            local_port = self.sock.getsockname()[1]
+            # A zero linger timeout makes close abortive. Just setting linger
+            # is insufficient: AnyIO's normal close calls write_eof (FIN).
+            # Abort the underlying transport before that graceful-close path.
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                                 struct.pack("ii", 1, 0))
+            self.abort()
+        except (OSError, RuntimeError, AttributeError, TypeError, ValueError) as exc:
+            LOG.warning("upload_data_abortive_close outcome=unavailable event=%s "
+                        "local_port=%s error_type=%s",
+                        event, local_port, type(exc).__name__)
+            return
+        LOG.info("upload_data_abortive_close outcome=requested event=%s local_port=%s",
+                 event, local_port)
+
+
 class RelayClient:
     def __init__(
         self, endpoint: str, token: str, *,
@@ -107,11 +156,20 @@ class RelayClient:
         self.endpoint = endpoint.rstrip("/")
         self.token = token
         self._owns_client = client is None
-        self.client = client or httpx.AsyncClient(
-            http2=http2_enabled(), timeout=request_timeout, trust_env=False,
-            verify=os.environ.get("R2_RELAY_VPS_CA_FILE") or True,
-            follow_redirects=False,
-        )
+        self._data_client = None
+        if client is None:
+            options = dict(http2=False, timeout=request_timeout, trust_env=False,
+                           verify=os.environ.get("R2_RELAY_VPS_CA_FILE") or True,
+                           follow_redirects=False)
+            self.client = httpx.AsyncClient(**options)
+            # No reuse or multiplexing: the trace owns exactly one DATA
+            # socket. Keep a bounded pool, separate from control/download.
+            self._data_client = httpx.AsyncClient(
+                limits=httpx.Limits(max_connections=100, max_keepalive_connections=0),
+                **options,
+            )
+        else:
+            self.client = client
         self.request_timeout = request_timeout
         self.execution_timeout = execution_timeout
         self.upload_retry_delays = (0.5, 1.0, 2.0)
@@ -120,13 +178,23 @@ class RelayClient:
 
     async def close(self) -> None:
         if self._owns_client:
-            await self.client.aclose()
+            try:
+                if self._data_client is not None:
+                    await self._data_client.aclose()
+            finally:
+                await self.client.aclose()
 
     async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        client = self.client
+        headers = {"Authorization": f"Bearer {self.token}", **kwargs.pop("headers", {})}
+        if self._data_client is not None and method == "PUT" and path.startswith("/v1/parts/data/"):
+            client = self._data_client
+            headers["Connection"] = "close"
+            kwargs["extensions"] = {**kwargs.get("extensions", {}), "trace": _DataAbortTrace()}
         try:
-            result = await self.client.request(
+            result = await client.request(
                 method, self.endpoint + path,
-                headers={"Authorization": f"Bearer {self.token}", **kwargs.pop("headers", {})},
+                headers=headers,
                 **kwargs,
             )
             if result.status_code == 507:
@@ -335,13 +403,17 @@ class RelayClient:
             start = time.perf_counter()
             try:
                 remaining = deadline - loop.time()
+                budget = min(remaining, data_attempt_timeout(len(body))) if stage == "data" else remaining
                 try:
-                    if remaining <= 0:
+                    if budget <= 0:
                         raise TimeoutError()
                     return await asyncio.wait_for(self._request(method, path, **kwargs),
-                                                  timeout=remaining)
+                                                  timeout=budget)
                 except TimeoutError as exc:
-                    raise RelayOutcomeUnknown("upload request budget exhausted") from exc
+                    raise RelayOutcomeUnknown(
+                        "DATA attempt budget exhausted" if stage == "data" and budget < remaining
+                        else "upload request budget exhausted"
+                    ) from exc
             except (RelayUnavailable, RelayOutcomeUnknown) as exc:
                 LOG.warning(
                     "upload_request_failed stage=%s request_id=%s execution_id=%s "

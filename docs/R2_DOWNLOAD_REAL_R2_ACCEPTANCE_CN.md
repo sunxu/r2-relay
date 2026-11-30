@@ -283,7 +283,6 @@ export R2_RELAY_TOKEN="你的Relay Token"
 export R2_RELAY_VPS_CA_FILE="$HOME/.config/r2-relay/vps-ca.pem"
 export R2_RELAY_CONFIG="$HOME/.config/r2-relay/real-r2-test.toml"
 export R2_RELAY_REAL_GET_SPEC="$HOME/.config/r2-relay/private/real-get-spec.json"
-export R2_RELAY_HTTP2=1
 
 PYTHONPATH=local python local/poc/real_r2_download_acceptance.py
 ```
@@ -295,7 +294,7 @@ PYTHONPATH=local python local/poc/real_r2_download_acceptance.py
 - 比对预期 HTTP 状态码、响应长度和 SHA-256。
 - 输出 `PASS_REAL` 或 `FAIL_REAL`，同时记录 Mac → VPS 实际协商的 HTTP 版本。
 
-脚本不会输出或记录签名 URL、请求头、Token 或底层异常文本。`PASS_REAL` 强制要求 Mac → VPS 实际协商 HTTP/2。
+脚本不会输出或记录签名 URL、请求头、Token 或底层异常文本。新版 v2 `PASS_REAL` 强制要求 Mac → VPS 实际协商 HTTP/1.1；上方历史 HTTP/2 记录保持不变。
 
 ## 3.1 再经独立 mitmproxy 18586 走一次完整客户端链路
 
@@ -310,7 +309,6 @@ export R2_RELAY_VPS_URL="https://你的VPS地址:8443"
 export R2_RELAY_TOKEN="你的Relay Token"
 export R2_RELAY_VPS_CA_FILE="$HOME/.config/r2-relay/vps-ca.pem"
 export R2_RELAY_CONFIG="$HOME/.config/r2-relay/real-r2-test.toml"
-export R2_RELAY_HTTP2=1
 python -m r2relay_local --listen-host 127.0.0.1 --listen-port 18586
 ```
 
@@ -352,7 +350,7 @@ echo "mitmproxy real R2 GET: PASS (HTTP 206, Content-Range/Length, bytes identic
 1. R2 返回状态码与预期一致（例如 Range GET 为 206）。
 2. 实际响应体长度与预期一致。
 3. 响应体 SHA-256 与独立计算的预期值一致。
-4. Mac → VPS 下载请求正常完成，报告中的 `http2_ok` 必须为 true，协商版本必须包含 `HTTP/2`。
+4. Mac → VPS 下载请求正常完成，报告中的 `http1_ok` 必须为 true，协商版本必须仅为 `HTTP/1.1`。
 5. VPS 下载任务 DELETE 成功（或已不存在）；报告中的 `vps_task_cleanup_ok` 和 `local_temp_cleanup_ok` 均为 true；本地临时文件和内存/磁盘预算在响应消费完成后释放。
 
 此脚本直接验证 RelayClient → VPS → 真实 R2，不经过 mitmproxy 的原始客户端接管层。mitmproxy GET 接管、Loopback response streaming 和不提前连接原始 R2 主机，已由隔离 Mock R2 的 Runner 全栈测试覆盖；如需对真实业务应用做最终验收，还必须让该应用经本地隔离 18586 测试代理发起同一类真实 GET。

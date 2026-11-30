@@ -244,7 +244,7 @@ async def run() -> int:
         remote_cleanup_ok = coordinator.remote_cleanup_failures == 0
         actual_status = result.status_code
         http_versions = sorted(set(relay.download_http_versions))
-        http2_ok = bool(http_versions) and all(version == "HTTP/2" for version in http_versions)
+        http1_ok = bool(http_versions) and all(version == "HTTP/1.1" for version in http_versions)
         local_path = result.path
         if result.cleanup is not None:
             await result.cleanup()
@@ -256,7 +256,7 @@ async def run() -> int:
             and coordinator.memory_budget.used == 0
         )
         passed = (
-            status_ok and size_ok and digest_ok and headers_ok and http2_ok
+            status_ok and size_ok and digest_ok and headers_ok and http1_ok
             and remote_cleanup_ok and local_temp_cleanup_ok
         )
         result = None
@@ -265,7 +265,7 @@ async def run() -> int:
         await relay.close()
         relay = None
         report = {
-            "schema": "r2_relay_real_get_acceptance_v1",
+            "schema": "r2_relay_real_get_acceptance_v2",
             "status": "PASS_REAL" if passed else "FAIL_REAL",
             "http_status": actual_status,
             "expected_status": spec["expected_status_code"],
@@ -281,7 +281,7 @@ async def run() -> int:
             "local_temp_cleanup_ok": local_temp_cleanup_ok,
             "local_body_released": local_body_released,
             "mac_to_vps_http_versions": http_versions,
-            "http2_ok": http2_ok,
+            "http1_ok": http1_ok,
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
             "signed_url_or_headers_logged": False,
         }
@@ -291,7 +291,7 @@ async def run() -> int:
         # Do not print exception messages: HTTP client errors can contain a
         # signed URL or request metadata.
         print(json.dumps({
-            "schema": "r2_relay_real_get_acceptance_v1",
+            "schema": "r2_relay_real_get_acceptance_v2",
             "status": "FAIL_REAL",
             "error_type": type(exc).__name__,
             "signed_url_or_headers_logged": False,

@@ -17,7 +17,7 @@
 ## 组件边界
 - `local/proxy`：CONNECT、目标证书、HTTP 请求分类；非目标请求必须透明。
 - `local/buffer`：完整缓冲（限制单请求/总预算），计算 MD5；合法超限内容预先选择流式直传。
-- `local/relay_client`：VPS Prepare、MISS 正文传输、结果等待，复用 HTTP/2。
+- `local/relay_client`：VPS Prepare、MISS 正文传输、结果等待，固定 HTTP/1.1，控制/Remote 下载连接复用，DATA 使用独立连接。
 - `local/fallback`：只在 VPS 服务不可用时直传 R2，使用原 URL 与原请求字节。
 - `vps/cache`：MD5 → 完整磁盘文件索引，固定 TTL，启动扫描恢复。
 - `vps/executions`：每个当前 R2 目标独立执行，记录响应；短期进程内生命周期。

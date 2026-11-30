@@ -16,9 +16,9 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from .config import Settings
+from .config import Settings, direct_http2_enabled
 from .download import DownloadResult, _run_disk_operation
-from .relay import http2_enabled, is_r2_get
+from .relay import is_r2_get
 
 LOG = logging.getLogger("r2relay.local.predownload")
 _BLOCK = 1024 * 1024
@@ -129,7 +129,7 @@ class PredownloadDownloader:
         )
         self._owns_client = client is None
         self.client = client or httpx.AsyncClient(
-            headers=[], http2=http2_enabled(), verify=True, trust_env=False,
+            headers=[], http2=direct_http2_enabled(), verify=True, trust_env=False,
             follow_redirects=False, timeout=httpx.Timeout(5.0, connect=3.0),
         )
 

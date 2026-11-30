@@ -113,7 +113,7 @@ Windows 将 CA 文件路径替换为 Windows 路径。若应用原本使用自�
 - 默认监听 `127.0.0.1:18585`，仅对 `*.r2.cloudflarestorage.com` CONNECT 进行 TLS MITM；其他 HTTPS 作为普通隧道。
 - 只识别 HTTPS PUT UploadPart（需 `uploadId` 和 `partNumber`）。
 - 已知 Content-Length 且不超过 32 MiB、全局预算允许时完整缓冲并计算 MD5；未知长度、超限或超预算流量走普通流式路径。
-- 默认 HTTP/2 连接 VPS；`R2_RELAY_HTTP2=0` 可切换 HTTP/1.1 对照，修改后需重启本地代理。
+- Mac RelayClient → VPS 固定 HTTP/1.1，不需要设置 `R2_RELAY_HTTP2`；旧变量仅保留 Local Range / Predownload 直连 R2 的原有行为。更新后重启本地代理。
 - VPS TCP 连接建立前失败可按既定逻辑回退；已提交任务后状态不确定时不发起竞争性直传。
 - R2 业务错误应透传，不伪造成功。真实 R2 错误与 Multipart 行为仍需 Issue #16 的独立环境验收。
 

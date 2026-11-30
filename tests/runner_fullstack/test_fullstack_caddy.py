@@ -98,7 +98,7 @@ async def test_caddy_https_to_real_vps_to_real_mock_r2(tmp_path):
                    R2_TEST_MOCK_PORT=str(mock_port), R2_RELAY_TOKEN=token)
     proxy_env = dict(os.environ, R2_RELAY_VPS_URL=f"https://localhost:{caddy_port}",
                      R2_RELAY_VPS_CA_FILE=str(cert), R2_RELAY_TOKEN=token,
-                     R2_RELAY_CONFIG=str(download_config), R2_RELAY_HTTP2="1")
+                     R2_RELAY_CONFIG=str(download_config))
     cmds = [
         ("mock", [sys.executable, "-m", "uvicorn", "mock_r2:app", "--app-dir",
                   str(fixture_dir), "--host", "127.0.0.1", "--port", str(mock_port)]),
@@ -197,7 +197,7 @@ async def test_caddy_https_to_real_vps_to_real_mock_r2(tmp_path):
         assert get_rows[0]["authorization_present"] is True
         outputs[3].flush()
         proxy_log = logfiles["proxy"].read_text()
-        assert "download_relay_http_version=HTTP/2" in proxy_log
+        assert "download_relay_http_version=HTTP/1.1" in proxy_log
         assert "/parts/1" in proxy_log and "/parts/2" in proxy_log
         # The addon must rewrite to the VPS/loopback before mitmproxy opens
         # any connection to the original R2 host.

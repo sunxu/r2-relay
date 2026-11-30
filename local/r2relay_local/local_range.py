@@ -18,12 +18,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-from .config import Settings
+from .config import Settings, direct_http2_enabled
 from .download import (
     DownloadRelayError, DownloadResult, WeightedBudget,
     _pwrite_all, _run_disk_operation,
 )
-from .relay import http2_enabled, is_r2_get
+from .relay import is_r2_get
+
 
 _MIB = 1024 * 1024
 _IO_BLOCK = 64 * 1024
@@ -157,7 +158,7 @@ class LocalRangeDownloader:
         self._budget_lock = asyncio.Lock()
         self.root = settings.download_temp_dir / "local"
         self.client = client or httpx.AsyncClient(
-            http2=http2_enabled(), trust_env=False, follow_redirects=False, verify=True,
+            http2=direct_http2_enabled(), trust_env=False, follow_redirects=False, verify=True,
             headers={},  # do not inject HTTPX Accept-Encoding into the original GET
             limits=httpx.Limits(
                 max_connections=settings.download_local_global_max_connections,

@@ -31,20 +31,13 @@ python -m r2relay_local
 **仍未生产验收：** 实际 VPS 8443、真实 R2 签名/ETag 与 100 Mbps 链路测试。
 
 
-## Mac → VPS HTTP 版本 A/B 测速
+## Mac → VPS HTTP/1.1 与 DATA 异常处理
 
-默认使用 HTTP/2；只允许 `R2_RELAY_HTTP2=1`（HTTP/2）或 `0`（仅 HTTP/1.1）。修改环境变量后需要重启本地代理；该开关仅影响本地 RelayClient → VPS:8443，不改变 curl → 18585 或 VPS → R2 的 HTTP 版本，也不关闭 TLS 验证。
+RelayClient → VPS:8443 固定 HTTP/1.1，不再读取 `R2_RELAY_HTTP2`。原调用方 → 18585、VPS → R2 及 Local Range / Predownload 直连 R2 的协议行为不变；旧环境变量仅对这两个直连客户端继续生效。
 
-```bash
-# 在启动代理的终端中，确保已配置 R2_RELAY_VPS_URL/TOKEN/CA_FILE
-export R2_RELAY_HTTP2=0  # HTTP/1.1 对照组；默认 1
-python -m r2relay_local --listen-host 127.0.0.1 --listen-port 18585
-```
+DATA PUT 使用独立有界连接池，每次请求使用独立连接；Prepare、Query 和 Remote 下载保持原连接池。DATA 单次总预算为 `max(10, size_bytes * 8 / 8_000_000)` 秒，取上传剩余总预算与该值的较小值，包含建连、发送和确认，HTTPX 单次操作超时仍为 30 秒。DATA 超时或协程取消时，在 httpcore 正常关闭前尝试设置 SO_LINGER=0 并 abort 底层 asyncio transport。日志 `upload_data_abortive_close outcome=requested` 仅表示已请求强制关闭；不保证对端收到 RST。不兼容时保留普通取消路径并记录 `outcome=unavailable`。注入的自定义 HTTPX Client 不启用 socket 控制；原执行查询、AWAITING_DATA 后重传和禁止竞争性 R2 PUT 的规则不变。独立 DATA 连接会增加 TLS 握手开销。
 
-使用同一大小、不同内容（确保 MISS）的受控测试分片，分别在 HTTP/1.1 和 HTTP/2 下运行，至少各 3 次，记录 `relay_timing` 中的 `data_upload_ms`、`data_mbps`、`vps_http_version`。相同 MD5 第二次会变为 HIT，**无法**用于对照 Data 上传带宽。日志不输出 Token、签名 URL 或请求体。请使用独立测试任务，避免修改生产 Multipart 的有效分片。
-
-`data_mbps` 反映上传请求体到收到 VPS Data 确认的有效速度，包括 HTTPS/TCP、VPS 缓存写入及处理开销，不是纯网络链路带宽。签名过期后的 R2 HTTP 403 也可以用于测这段耗时，但不代表实际 R2 上传成功。
-
+使用不同内容的受控测试分片（确保 MISS），记录 `data_upload_ms`、`data_mbps`、`vps_http_version=HTTP/1.1` 及 RST 日志。使用独立测试任务，不修改生产 Multipart 有效分片。
 
 ## 上传缓存资源配置
 

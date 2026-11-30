@@ -14,6 +14,14 @@ DEFAULT_CONFIG = Path(__file__).with_name("defaults.toml")
 LOCAL_CONFIG = Path.home() / ".config" / "r2-relay" / "config.toml"
 
 
+def direct_http2_enabled() -> bool:
+    """Preserve the legacy direct-to-R2 protocol setting, not the VPS relay."""
+    value = os.environ.get("R2_RELAY_HTTP2", "1")
+    if value not in ("0", "1"):
+        raise ValueError("R2_RELAY_HTTP2 must be 0 (HTTP/1.1) or 1 (HTTP/2)")
+    return value == "1"
+
+
 @dataclass(frozen=True)
 class Settings:
     max_part_bytes: int
