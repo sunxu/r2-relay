@@ -41,6 +41,8 @@ export R2_RELAY_HTTP2=0  # HTTP/1.1 对照组；默认 1
 python -m r2relay_local --listen-host 127.0.0.1 --listen-port 18585
 ```
 
+HTTP/1.1 模式下，DATA PUT 使用独立有界连接池，每次请求使用独立连接（正常请求仍按常规关闭）；Prepare、Query 和下载保持原连接池。DATA 请求发生读写超时或协程取消时，在 httpcore 正常关闭连接之前尝试设置 SO_LINGER=0 并中止底层 asyncio transport，避免等待 TCP 发送队列正常排空。日志 `upload_data_abortive_close outcome=requested` 仅表示已请求强制关闭，不保证对端立即收到 RST；底层 transport 不兼容时记录 `outcome=unavailable` 并保留原取消行为。HTTP/2 和注入的自定义 HTTPX Client 不启用该机制。原执行状态查询、AWAITING_DATA 后重传、总预算和禁止竞争性 R2 PUT 的规则不变。独立 DATA 连接会增加 TLS 握手开销。
+
 使用同一大小、不同内容（确保 MISS）的受控测试分片，分别在 HTTP/1.1 和 HTTP/2 下运行，至少各 3 次，记录 `relay_timing` 中的 `data_upload_ms`、`data_mbps`、`vps_http_version`。相同 MD5 第二次会变为 HIT，**无法**用于对照 Data 上传带宽。日志不输出 Token、签名 URL 或请求体。请使用独立测试任务，避免修改生产 Multipart 的有效分片。
 
 `data_mbps` 反映上传请求体到收到 VPS Data 确认的有效速度，包括 HTTPS/TCP、VPS 缓存写入及处理开销，不是纯网络链路带宽。签名过期后的 R2 HTTP 403 也可以用于测这段耗时，但不代表实际 R2 上传成功。

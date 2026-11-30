@@ -168,8 +168,15 @@ async def test_relay_client_sets_httpx_protocol_flag(monkeypatch, value, expecte
     monkeypatch.setattr(relay_module.httpx, "AsyncClient", construct_client)
     relay = RelayClient("https://vps.example:8443", "secret")
     try:
-        assert len(created) == 1
+        assert len(created) == (1 if expected else 2)
         assert created[0]["http2"] is expected
+        if not expected:
+            assert created[1]["http2"] is False
+            assert created[1]["limits"].max_connections == 100
+            assert created[1]["limits"].max_keepalive_connections == 0
+            assert relay._data_client is not relay.client
+        else:
+            assert relay._data_client is None
         assert created[0]["timeout"] == 30.0
         assert created[0]["trust_env"] is False
         assert created[0]["follow_redirects"] is False
